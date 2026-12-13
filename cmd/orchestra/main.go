@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,10 @@ import (
 
 const usage = `orchestra — one place to manage many Claude Code sessions
 
+  orchestra                                   open the session list (starts what's needed)
+  orchestra new [flags] [prompt]              start a Claude session (--cwd, --name, --model, --mode)
   orchestra daemon [--approval-timeout 10m]   run the background service
+  orchestra ui                                the session list itself (runs in tmux window 0)
   orchestra hook <Event>                      hook shim (Claude Code runs this)
   orchestra list [--watch]                    show sessions, most urgent first
   orchestra hooks-json                        print --settings JSON with orchestra's hooks
@@ -34,10 +38,13 @@ const usage = `orchestra — one place to manage many Claude Code sessions
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		os.Exit(runLaunch())
 	}
 	switch os.Args[1] {
+	case "ui":
+		os.Exit(runUI())
+	case "new":
+		os.Exit(runNew(os.Args[2:]))
 	case "hook":
 		event := ""
 		if len(os.Args) > 2 {
@@ -73,10 +80,33 @@ func runDaemon(args []string) int {
 	defer os.Remove(paths.Socket())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	exe, err := selfExe()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	if err := os.WriteFile(paths.Settings(), daemon.HookSettings(exe, *timeout), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	if err := writeTmuxConf(); err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	claude, err := exec.LookPath("claude")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra: claude not found on PATH; new sessions will fail")
+		claude = "claude"
+	}
 	srv := daemon.New(daemon.Config{
 		Socket:          paths.Socket(),
 		EventLog:        paths.EventLog(),
 		ApprovalTimeout: *timeout,
+		Tmux:            tmuxDriver(),
+		ClaudeBin:       claude,
+		SettingsFile:    paths.Settings(),
+		Env:             sessionEnv(),
+		UIArgv:          []string{exe, "ui"},
 	})
 	fmt.Fprintf(os.Stderr, "orchestra daemon listening on %s\n", paths.Socket())
 	if err := srv.Serve(ctx, ln); err != nil {
@@ -174,26 +204,12 @@ func runHooksJSON(args []string) int {
 	fs := flag.NewFlagSet("hooks-json", flag.ExitOnError)
 	timeout := fs.Duration("approval-timeout", 10*time.Minute, "must match the daemon's")
 	_ = fs.Parse(args)
-	exe, err := os.Executable()
+	exe, err := selfExe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "orchestra:", err)
 		return 1
 	}
-	exe, _ = filepath.EvalSymlinks(exe)
-	events := []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
-		"PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd"}
-	hooks := map[string]any{}
-	for _, ev := range events {
-		h := map[string]any{"type": "command", "command": fmt.Sprintf("%q hook %s", exe, ev)}
-		if ev == "PermissionRequest" {
-			h["timeout"] = int((*timeout + time.Minute).Seconds())
-		} else {
-			h["timeout"] = 5
-		}
-		hooks[ev] = []any{map[string]any{"hooks": []any{h}}}
-	}
-	out, _ := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
-	fmt.Println(string(out))
+	os.Stdout.Write(daemon.HookSettings(exe, *timeout))
 	return 0
 }
 

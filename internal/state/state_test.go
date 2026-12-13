@@ -38,6 +38,11 @@ func TestSequences(t *testing.T) {
 		{"released stays blocked", []Event{{Kind: PromptSubmit}, perm("r1", "Bash", 2), {Kind: PermissionReleased, RequestID: "r1"}}, Blocked, 1},
 		{"released then tool ran", []Event{{Kind: PromptSubmit}, perm("r1", "Bash", 2), {Kind: PermissionReleased, RequestID: "r1"}, {Kind: PostTool, Tool: "Bash"}}, Working, 0},
 		{"yes on screen: tool ran clears request", []Event{{Kind: PromptSubmit}, perm("r1", "Bash", 2), {Kind: PostTool, Tool: "Bash"}}, Working, 0},
+		{"trust dialog asks", []Event{{Kind: TrustPrompt, At: at(3)}}, Asking, 1},
+		{"trust accepted, no prompt is idle", []Event{{Kind: TrustPrompt}, {Kind: SessionStart}}, Idle, 0},
+		{"trust accepted, prompt works", []Event{{Kind: TrustPrompt}, {Kind: SessionStart}, {Kind: PromptSubmit}}, Working, 0},
+		{"trust prompt after start is ignored", []Event{{Kind: SessionStart}, {Kind: PromptSubmit}, {Kind: TrustPrompt}}, Working, 0},
+		{"trust prompt twice adds one", []Event{{Kind: TrustPrompt}, {Kind: TrustPrompt}}, Asking, 1},
 		{"tool ran clears the matching input, not the oldest", []Event{{Kind: PromptSubmit},
 			{Kind: PermissionRequest, Pending: &Pending{ID: "r1", Tool: "Bash", Key: "A"}},
 			{Kind: PermissionRequest, Pending: &Pending{ID: "r2", Tool: "Bash", Key: "B"}},
@@ -111,5 +116,22 @@ func TestSummarize(t *testing.T) {
 	qs := ParseQuestions(json.RawMessage(`{"questions":[{"header":"Color","question":"Which?","options":[{"label":"Red"},{"label":"Blue"}]}]}`))
 	if len(qs) != 1 || len(qs[0].Options) != 2 || qs[0].Options[1] != "Blue" {
 		t.Fatalf("ParseQuestions: %+v", qs)
+	}
+}
+
+func TestRecentKeepsLast(t *testing.T) {
+	var s Session
+	for i := 0; i < RecentMax+2; i++ {
+		s = Apply(s, Event{Kind: PostTool, Tool: "Bash", Summary: string(rune('a' + i))}, DefaultConfig)
+	}
+	if len(s.Recent) != RecentMax || s.Recent[0] != "c" || s.Recent[RecentMax-1] != "g" {
+		t.Fatalf("recent = %v", s.Recent)
+	}
+}
+
+func TestTrustPromptKeepsLastEvent(t *testing.T) {
+	s := Apply(Session{}, Event{Kind: TrustPrompt, At: at(3)}, DefaultConfig)
+	if !s.LastEventAt.IsZero() {
+		t.Fatal("trust dialog is seen on screen, not an event from Claude")
 	}
 }

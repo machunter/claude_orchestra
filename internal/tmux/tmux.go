@@ -1,0 +1,153 @@
+// Package tmux drives orchestra's own tmux server (tmux -L <socket>), where
+// the TUI lives in window 0 and each owned Claude session gets a window.
+package tmux
+
+import (
+	"bytes"
+	"fmt"
+	"os/exec"
+	"sort"
+	"strings"
+)
+
+// Session is the tmux session that holds every orchestra window.
+const Session = "orchestra"
+
+// Runner runs one tmux command and returns its stdout. Locally it execs tmux;
+// remote hosts (v3) will run it over ssh.
+type Runner interface {
+	Run(args ...string) ([]byte, error)
+}
+
+// Exec runs tmux on this machine against server Socket (tmux -L).
+type Exec struct {
+	Socket string
+	Config string // -f file, used when the server starts; empty for none
+}
+
+// Run implements Runner.
+func (e Exec) Run(args ...string) ([]byte, error) {
+	full := []string{"-L", e.Socket}
+	if e.Config != "" {
+		full = append(full, "-f", e.Config)
+	}
+	full = append(full, args...)
+	var out, errb bytes.Buffer
+	cmd := exec.Command("tmux", full...)
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return out.Bytes(), fmt.Errorf("tmux %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+	}
+	return out.Bytes(), nil
+}
+
+// Driver is the set of tmux operations orchestra uses.
+type Driver struct{ R Runner }
+
+// HasSession reports whether the orchestra tmux session exists.
+func (d Driver) HasSession() bool {
+	_, err := d.R.Run("has-session", "-t", "="+Session)
+	return err == nil
+}
+
+// Start creates the orchestra session with window 0 running argv (the TUI).
+func (d Driver) Start(argv []string, env map[string]string) error {
+	args := []string{"new-session", "-d", "-s", Session, "-n", "orchestra", "-x", "200", "-y", "50"}
+	args = append(args, envArgs(env)...)
+	args = append(args, argv...)
+	_, err := d.R.Run(args...)
+	return err
+}
+
+// EnsureUI makes sure window 0 exists and runs argv, recreating it if the TUI exited.
+func (d Driver) EnsureUI(argv []string, env map[string]string) error {
+	if !d.HasSession() {
+		return d.Start(argv, env)
+	}
+	if _, err := d.R.Run("list-panes", "-t", "="+Session+":0"); err == nil {
+		return nil
+	}
+	args := []string{"new-window", "-d", "-t", "=" + Session + ":0", "-n", "orchestra"}
+	args = append(args, envArgs(env)...)
+	args = append(args, argv...)
+	_, err := d.R.Run(args...)
+	return err
+}
+
+// NewWindow starts argv in a new background window and returns its window id (@N).
+// argv is run directly, without a shell.
+func (d Driver) NewWindow(name, cwd string, env map[string]string, argv []string) (string, error) {
+	args := []string{"new-window", "-d", "-P", "-F", "#{window_id}", "-t", "=" + Session + ":", "-n", name}
+	if cwd != "" {
+		args = append(args, "-c", cwd)
+	}
+	args = append(args, envArgs(env)...)
+	args = append(args, argv...)
+	out, err := d.R.Run(args...)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(id, "@") {
+		return "", fmt.Errorf("tmux new-window: unexpected output %q", id)
+	}
+	return id, nil
+}
+
+// SelectWindow makes win the current window, which is how the TUI "attaches".
+func (d Driver) SelectWindow(win string) error {
+	_, err := d.R.Run("select-window", "-t", win)
+	return err
+}
+
+// Capture returns the visible text of win's active pane.
+func (d Driver) Capture(win string) (string, error) {
+	out, err := d.R.Run("capture-pane", "-p", "-t", win)
+	return string(out), err
+}
+
+// Windows returns the ids of every live window in the orchestra session.
+func (d Driver) Windows() (map[string]bool, error) {
+	out, err := d.R.Run("list-windows", "-t", "="+Session, "-F", "#{window_id}")
+	if err != nil {
+		if !d.HasSession() {
+			return map[string]bool{}, nil
+		}
+		return nil, err
+	}
+	ws := map[string]bool{}
+	for _, l := range strings.Fields(string(out)) {
+		ws[l] = true
+	}
+	return ws, nil
+}
+
+func envArgs(env map[string]string) []string {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var args []string
+	for _, k := range keys {
+		args = append(args, "-e", k+"="+env[k])
+	}
+	return args
+}
+
+// Config is orchestra's tmux.conf. It never reads the user's own config.
+const Config = `# written by orchestra; changes are overwritten
+set -g focus-events on
+set -g escape-time 10
+set -g history-limit 50000
+set -g base-index 0
+set -g renumber-windows off
+set -g allow-rename off
+set -g automatic-rename off
+set -g remain-on-exit off
+set -g status-style "bg=colour236,fg=colour250"
+set -g status-left " orchestra "
+set -g status-left-length 20
+set -g status-right " F12 back to list "
+bind -n F12 select-window -t =orchestra:0
+`

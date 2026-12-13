@@ -62,7 +62,17 @@ Consequences:
 
 **F10. A turn interrupted before any output leaves no trace:** no hook, no transcript marker. Claude puts the prompt back in the input box.
 - Today this is caught only by stall detection (5 min).
-- Planned fix in step 3 (owned sessions): when a Working session goes quiet, read the pane and check for Claude's busy indicator.
+- Fixed in step 3 for owned sessions: see F11.
+
+## Found while building step 3 (live tests)
+
+**F11. "esc to interrupt" is a reliable busy signal.** Claude's footer shows it while thinking, generating and running a tool (a silent 15 s `sleep` kept it), and drops it within 1.5 s of an Escape.
+- The daemon reads the pane when a Working session has had no event for 5 s. Two looks in a row (2 s apart) without the marker mean the turn ended with no `Stop`, so the row becomes 🟡 "interrupted".
+- Live: an Escape 0.2 s after Enter (F10, no transcript marker) was caught after about 7 s.
+
+**F12. The trust dialog's actual text and order.** It reads "Quick safety check: Is this a project you created or one you trust?" with "❯ No, exit" first and highlighted, then "Yes, I trust this folder". Matching "trust" plus "folder" on the screen finds it. `Down Enter` accepts it, and the session then starts with its first prompt.
+
+**F13. Bubble Tea queries the terminal in its package `init`** (background colour, up to a 5 s wait) whenever stdout is a foreground TTY. Real terminals answer in milliseconds. The hook shim's stdout is a pipe, so it never queries; it still starts in about 13 ms. Test ptys have to answer `ESC[6n`, or the binary stalls for 5 s.
 
 ## Environment notes
 

@@ -11,6 +11,9 @@ const (
 	TypeHook      = "hook"      // from the hook shim
 	TypeList      = "list"      // one snapshot, then close
 	TypeSubscribe = "subscribe" // snapshot now and after every change
+	TypeSpawn     = "spawn"     // start a new owned session; replies Result
+	TypeAttach    = "attach"    // show session ID's tmux window; replies Result
+	TypeAck       = "ack"       // mark session ID seen (Done → Idle); replies Result
 )
 
 // Msg is the first line every connection sends.
@@ -19,6 +22,24 @@ type Msg struct {
 	Event       string          `json:"event,omitempty"`        // hook event name
 	OrchestraID string          `json:"orchestra_id,omitempty"` // $ORCHESTRA_SESSION, if set
 	Payload     json.RawMessage `json:"payload,omitempty"`      // hook stdin, verbatim
+	ID          string          `json:"id,omitempty"`           // session, for attach/ack
+	Spawn       *SpawnReq       `json:"spawn,omitempty"`
+}
+
+// SpawnReq asks the daemon to start a Claude session in its tmux server.
+type SpawnReq struct {
+	Cwd            string `json:"cwd"` // absolute
+	Name           string `json:"name,omitempty"`
+	Prompt         string `json:"prompt,omitempty"`
+	Model          string `json:"model,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
+}
+
+// Result answers spawn, attach and ack.
+type Result struct {
+	OK    bool   `json:"ok"`
+	ID    string `json:"id,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // Decisions the daemon can return for a PermissionRequest.
@@ -74,6 +95,9 @@ type PendingView struct {
 // SessionView is what clients see of a session.
 type SessionView struct {
 	ID              string        `json:"id"`
+	Name            string        `json:"name"`
+	Goal            string        `json:"goal,omitempty"`
+	Window          string        `json:"window,omitempty"` // tmux window id, owned sessions
 	Host            string        `json:"host"`
 	Cwd             string        `json:"cwd"`
 	State           string        `json:"state"`
@@ -85,6 +109,7 @@ type SessionView struct {
 	Model           string        `json:"model,omitempty"`
 	Owned           bool          `json:"owned"`
 	Pending         []PendingView `json:"pending,omitempty"`
+	Recent          []string      `json:"recent,omitempty"` // last tool calls, newest last
 }
 
 // Snapshot is the daemon's full state, sent to list/subscribe clients.
@@ -92,4 +117,10 @@ type Snapshot struct {
 	Type     string        `json:"type"` // "snapshot"
 	At       time.Time     `json:"at"`
 	Sessions []SessionView `json:"sessions"`
+}
+
+// IsQuestion reports whether the item asks the user to pick an option
+// (AskUserQuestion, folder trust) rather than to approve a tool call.
+func (p PendingView) IsQuestion() bool {
+	return p.Tool == "AskUserQuestion" || p.Tool == "TrustFolder"
 }

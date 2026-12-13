@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +32,24 @@ type Config struct {
 	State           state.Config
 	Host            string
 	Now             func() time.Time
+
+	// Owned sessions (nil Tmux disables spawn, attach and pane checks).
+	Tmux         Tmux
+	ClaudeBin    string            // claude executable
+	SettingsFile string            // --settings file with orchestra's hooks
+	Env          map[string]string // extra environment for session windows
+	UIArgv       []string          // the TUI, run in window 0 if the tmux session is missing
+	TrustAfter   time.Duration     // no hook this long after spawn: look for the trust dialog (F5)
+	QuietAfter   time.Duration     // Working and silent this long: check the pane for an interrupt (F10)
+}
+
+// Tmux is what the daemon needs from the tmux driver.
+type Tmux interface {
+	EnsureUI(argv []string, env map[string]string) error
+	NewWindow(name, cwd string, env map[string]string, argv []string) (string, error)
+	SelectWindow(win string) error
+	Capture(win string) (string, error)
+	Windows() (map[string]bool, error)
 }
 
 func (c *Config) defaults() {
@@ -38,7 +57,16 @@ func (c *Config) defaults() {
 		c.ApprovalTimeout = 10 * time.Minute
 	}
 	if c.TickEvery == 0 {
-		c.TickEvery = 5 * time.Second
+		c.TickEvery = 2 * time.Second
+	}
+	if c.TrustAfter == 0 {
+		c.TrustAfter = 3 * time.Second
+	}
+	if c.QuietAfter == 0 {
+		c.QuietAfter = 5 * time.Second
+	}
+	if c.ClaudeBin == "" {
+		c.ClaudeBin = "claude"
 	}
 	if c.TranscriptPoll == 0 {
 		c.TranscriptPoll = 500 * time.Millisecond
@@ -63,6 +91,8 @@ type Server struct {
 	tailers  map[string]context.CancelFunc
 	waiters  map[string]*waiter // request id → held hook
 	subs     map[chan proto.Snapshot]struct{}
+	quiet    map[string]int // session → pane checks in a row with no "esc to interrupt"
+	spawnMu  sync.Mutex     // one spawn at a time, so names stay unique
 	nextReq  int
 	logMu    sync.Mutex
 	log      *os.File
@@ -87,6 +117,7 @@ func New(cfg Config) *Server {
 		tailers:  map[string]context.CancelFunc{},
 		waiters:  map[string]*waiter{},
 		subs:     map[chan proto.Snapshot]struct{}{},
+		quiet:    map[string]int{},
 	}
 }
 
@@ -147,20 +178,99 @@ func (s *Server) ticker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.mu.Lock()
-			now := s.cfg.Now()
-			changed := false
-			for id, sess := range s.sessions {
-				next := state.Apply(sess, state.Event{Kind: state.Tick, At: now}, s.cfg.State)
-				if next.State != sess.State || next.Activity != sess.Activity {
-					changed = true
-				}
-				s.sessions[id] = next
+			s.tick()
+		}
+	}
+}
+
+func (s *Server) tick() {
+	s.mu.Lock()
+	now := s.cfg.Now()
+	changed := false
+	for id, sess := range s.sessions {
+		next := state.Apply(sess, state.Event{Kind: state.Tick, At: now}, s.cfg.State)
+		if next.State != sess.State || next.Activity != sess.Activity {
+			changed = true
+		}
+		s.sessions[id] = next
+	}
+	s.mu.Unlock()
+	if changed {
+		s.broadcast()
+	}
+	if s.cfg.Tmux != nil {
+		s.checkPanes(now)
+	}
+}
+
+// Screen text that only shows while Claude is busy (checked on 2.1.346).
+const busyMarker = "esc to interrupt"
+
+// checkPanes reads tmux for what hooks can't tell: windows that closed, the
+// folder trust dialog (F5) and interrupts before any output (F10).
+func (s *Server) checkPanes(now time.Time) {
+	wins, err := s.cfg.Tmux.Windows()
+	type probe struct {
+		id, win string
+		trust   bool
+	}
+	var gone []string
+	var probes []probe
+	s.mu.Lock()
+	for id, sess := range s.sessions {
+		if sess.Window == "" || sess.State == state.Ended {
+			continue
+		}
+		switch {
+		case err == nil && !wins[sess.Window]:
+			gone = append(gone, id)
+		case sess.State == state.Starting && sess.LastEventAt.IsZero() && len(sess.Pending) == 0 &&
+			now.Sub(sess.Since) >= s.cfg.TrustAfter:
+			probes = append(probes, probe{id, sess.Window, true})
+		case sess.State == state.Working && len(sess.Pending) == 0 && now.Sub(sess.LastEventAt) >= s.cfg.QuietAfter:
+			probes = append(probes, probe{id, sess.Window, false})
+		default:
+			delete(s.quiet, id)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, id := range gone {
+		s.apply(id, state.Event{Kind: state.SessionEnd, At: now})
+		s.release(id, "", "", true)
+	}
+	for _, p := range probes {
+		text, err := s.cfg.Tmux.Capture(p.win)
+		if err != nil {
+			continue
+		}
+		low := strings.ToLower(text)
+		if p.trust {
+			if strings.Contains(low, "trust") && strings.Contains(low, "folder") {
+				s.apply(p.id, state.Event{Kind: state.TrustPrompt, At: now})
 			}
+			continue
+		}
+		s.mu.Lock()
+		if strings.Contains(low, busyMarker) {
+			delete(s.quiet, p.id)
 			s.mu.Unlock()
-			if changed {
-				s.broadcast()
-			}
+			continue
+		}
+		s.quiet[p.id]++
+		misses := s.quiet[p.id]
+		// Re-check under the lock: an event may have arrived during the capture.
+		sess := s.sessions[p.id]
+		stillQuiet := sess.State == state.Working && len(sess.Pending) == 0 && now.Sub(sess.LastEventAt) >= s.cfg.QuietAfter
+		if misses >= 2 || !stillQuiet {
+			delete(s.quiet, p.id)
+		}
+		s.mu.Unlock()
+		if misses >= 2 && stillQuiet {
+			// Two looks in a row with Claude not busy: the turn ended without a
+			// Stop, i.e. it was interrupted before any output (F10).
+			s.apply(p.id, state.Event{Kind: state.Interrupted, At: now})
+			s.release(p.id, "", "", true)
 		}
 	}
 }
@@ -187,6 +297,27 @@ func (s *Server) handle(conn net.Conn) {
 		_ = json.NewEncoder(conn).Encode(s.Snapshot())
 	case proto.TypeSubscribe:
 		s.handleSubscribe(conn)
+	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck:
+		defer conn.Close()
+		var res proto.Result
+		var err error
+		switch msg.Type {
+		case proto.TypeSpawn:
+			if msg.Spawn == nil {
+				err = errors.New("spawn: missing request")
+				break
+			}
+			res.ID, err = s.Spawn(*msg.Spawn)
+		case proto.TypeAttach:
+			err = s.Attach(msg.ID)
+		case proto.TypeAck:
+			err = s.Ack(msg.ID)
+		}
+		res.OK = err == nil
+		if err != nil {
+			res.Error = err.Error()
+		}
+		_ = json.NewEncoder(conn).Encode(res)
 	default:
 		conn.Close()
 	}
@@ -438,8 +569,12 @@ func (s *Server) Snapshot() proto.Snapshot {
 		return a.ID < b.ID
 	})
 	for _, sess := range list {
+		name := sess.Name
+		if name == "" {
+			name = shortID(sess.ID)
+		}
 		v := proto.SessionView{
-			ID: sess.ID, Host: s.cfg.Host, Cwd: sess.Cwd, State: sess.State.String(), Since: sess.Since,
+			ID: sess.ID, Name: name, Goal: sess.Goal, Window: sess.Window, Recent: sess.Recent, Host: s.cfg.Host, Cwd: sess.Cwd, State: sess.State.String(), Since: sess.Since,
 			Activity: sess.Activity, LastMessage: sess.LastMessage, AskingHeuristic: sess.AskingHeuristic,
 			PermissionMode: sess.PermissionMode, Model: sess.Model, Owned: sess.Owned,
 		}

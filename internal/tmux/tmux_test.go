@@ -1,0 +1,84 @@
+package tmux
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type rec struct {
+	calls [][]string
+	out   map[string]string // first arg → stdout
+	fail  map[string]bool
+}
+
+func (r *rec) Run(args ...string) ([]byte, error) {
+	r.calls = append(r.calls, args)
+	if r.fail[args[0]] {
+		return nil, errors.New("fail")
+	}
+	return []byte(r.out[args[0]]), nil
+}
+
+func TestNewWindowArgs(t *testing.T) {
+	r := &rec{out: map[string]string{"new-window": "@7\n"}}
+	id, err := Driver{r}.NewWindow("api", "/w/api", map[string]string{"B": "2", "A": "1"}, []string{"claude", "--", "fix it; rm -rf /"})
+	if err != nil || id != "@7" {
+		t.Fatalf("%q %v", id, err)
+	}
+	want := []string{"new-window", "-d", "-P", "-F", "#{window_id}", "-t", "=orchestra:", "-n", "api", "-c", "/w/api",
+		"-e", "A=1", "-e", "B=2", "claude", "--", "fix it; rm -rf /"}
+	if !slices.Equal(r.calls[0], want) {
+		t.Fatalf("args = %q", r.calls[0])
+	}
+}
+
+func TestNewWindowBadOutput(t *testing.T) {
+	r := &rec{out: map[string]string{"new-window": "oops"}}
+	if _, err := (Driver{r}).NewWindow("x", "", nil, []string{"claude"}); err == nil {
+		t.Fatal("accepted non-window output")
+	}
+}
+
+func TestEnsureUI(t *testing.T) {
+	// No session: create it.
+	r := &rec{fail: map[string]bool{"has-session": true}}
+	if err := (Driver{r}).EnsureUI([]string{"/bin/orchestra", "ui"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r.calls[1][0] != "new-session" {
+		t.Fatalf("calls = %q", r.calls)
+	}
+	// Session without window 0 (TUI exited): recreate the window.
+	r = &rec{fail: map[string]bool{"list-panes": true}}
+	_ = Driver{r}.EnsureUI([]string{"/bin/orchestra", "ui"}, nil)
+	last := r.calls[len(r.calls)-1]
+	if last[0] != "new-window" || !slices.Contains(last, "=orchestra:0") {
+		t.Fatalf("calls = %q", r.calls)
+	}
+	// Both there: nothing to do.
+	r = &rec{}
+	_ = Driver{r}.EnsureUI(nil, nil)
+	if len(r.calls) != 2 {
+		t.Fatalf("calls = %q", r.calls)
+	}
+}
+
+func TestWindows(t *testing.T) {
+	r := &rec{out: map[string]string{"list-windows": "@0\n@3\n"}}
+	ws, err := Driver{r}.Windows()
+	if err != nil || !ws["@0"] || !ws["@3"] || len(ws) != 2 {
+		t.Fatalf("%v %v", ws, err)
+	}
+	r = &rec{fail: map[string]bool{"list-windows": true, "has-session": true}}
+	if ws, err := (Driver{r}).Windows(); err != nil || len(ws) != 0 {
+		t.Fatal("no server means no windows, not an error")
+	}
+}
+
+func TestConfigBindsF12(t *testing.T) {
+	if !strings.Contains(Config, "bind -n F12 select-window -t =orchestra:0") || !strings.Contains(Config, "focus-events on") {
+		t.Fatal(Config)
+	}
+}

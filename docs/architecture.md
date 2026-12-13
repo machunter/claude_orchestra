@@ -44,15 +44,15 @@ One Go binary, `orchestra`, with subcommands:
 
 ### 2. Session launch (owned)
 For a new session the daemon:
-1. Picks a UUID and writes `state/sessions/<id>/settings.json`, containing only orchestra's hooks.
-2. Runs `tmux -L orchestra new-window -d -n <name> -c <cwd> -e ORCHESTRA_SESSION=<id> 'claude --session-id <id> --settings <file> [--model …] "<first prompt>"'`.
+1. Picks a UUID. The hooks live in one shared `settings.json` in the state directory, written when the daemon starts.
+2. Runs `tmux -L orchestra new-window -d -P -n <name> -c <cwd> -e ORCHESTRA_SESSION=<id> -e ORCHESTRA_HOME=… claude --session-id <id> --settings <file> [--model …] [--permission-mode …] -- "<first prompt>"`. The arguments go to tmux as an argv, never through a shell, so prompt text cannot inject commands.
 
 This approach has three advantages:
 - **No edits to `~/.claude/settings.json`.** Hooks from `--settings` merge with the user's own settings.
 - **No mapping needed.** `--session-id` makes the Claude session id and the orchestra id the same.
 - **The transcript path comes in hook input.** The `transcript_path` field arrives with the first event.
 
-Hooks registered: `SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Notification, Stop, SessionEnd`. `PermissionRequest` gets `timeout` = approval_timeout + 60 s.
+Hooks registered: `SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest, Notification, Stop, StopFailure, SessionEnd`. `PermissionRequest` gets `timeout` = approval_timeout + 60 s.
 
 ### 3. State machine (daemon)
 Per session, driven by events and timers:
@@ -64,7 +64,8 @@ Per session, driven by events and timers:
 | PermissionRequest `AskUserQuestion` | Asking | options parsed for `1`–`9` reply keys |
 | PermissionRequest (other tools) | Blocked | held; see Approvals |
 | transcript `[Request interrupted by user]` | Done | Escape or a native "No" fire **no** Stop (F4) |
-| no SessionStart ~3 s after spawn + pane shows trust dialog | Asking ("Trust folder?") | F5; answered only with your explicit OK |
+| no SessionStart ~3 s after spawn + pane shows trust dialog | Asking ("Trust folder?") | F5, F12; answered only with your explicit OK |
+| Working, no event for 5 s, pane lacks "esc to interrupt" twice in a row | Done ("interrupted") | F10/F11: interrupted before any output |
 | UserPromptSubmit not sent by you | Working | Claude starts turns itself after background jobs (F6) |
 | PostToolUse | Working | digest counters; error-streak counter for stall detection |
 | Stop | Done, or Asking | Asking if the last assistant message ends in a question or numbered choices (heuristic, from the transcript) |
@@ -166,7 +167,7 @@ All five are small. S1–S3 decide whether the approval design holds as written.
 
 1. ~~Spikes S1–S5.~~ Done.
 2. ~~**Shim + daemon + state machine + minimal transcript tailer (interrupt detection, F4), with event logging only.**~~ Done and verified on live sessions; `orchestra list [--watch]` shows state. Not yet built: approvals from clients, and SQLite (state is in memory, plus the `events.jsonl` log).
-3. **tmux spawn (with trust-dialog detection), attach and F12 back, plus the TUI list and detail pane.** Add the quiet-pane check for early interrupts (F10). This is usable at that point.
+3. ~~**tmux spawn (with trust-dialog detection), attach and F12 back, plus the TUI list and detail pane.** Add the quiet-pane check for early interrupts (F10).~~ Done and verified live. Running `orchestra` starts the daemon and the tmux server (with its own `tmux.conf`) and attaches; `orchestra new` spawns from the shell. TUI keys so far: `⏎ tab j/k g/G m n q`. Returning from a window acks a Done session (D6, via focus events). A window that closes marks its session Ended. Not yet built: replying to the trust dialog from the list (step 5), and the `/` filter.
 4. **Approvals and the risk classifier,** plus the audit log.
 5. **Reply (send-keys; bracketed paste for multi-line), picker digits, interrupt, kill; notifications; status badge.**
 6. **Full tailer: cost, context %, digest.**

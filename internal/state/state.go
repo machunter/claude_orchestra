@@ -70,7 +70,14 @@ const (
 	Interrupted // transcript: "[Request interrupted by user]"
 	Ack         // user marked the session seen
 	Tick        // timer, for stall detection
+	TrustPrompt // the pane shows Claude's folder trust dialog (F5); no hook fires until answered
 )
+
+// TrustTool is the Pending.Tool of the folder trust dialog.
+const TrustTool = "TrustFolder"
+
+// RecentMax is how many finished tool calls Session.Recent keeps.
+const RecentMax = 5
 
 // Pending is a held permission request or AskUserQuestion.
 type Pending struct {
@@ -84,7 +91,7 @@ type Pending struct {
 }
 
 // IsQuestion reports whether this pending item is an AskUserQuestion.
-func (p Pending) IsQuestion() bool { return p.Tool == "AskUserQuestion" }
+func (p Pending) IsQuestion() bool { return p.Tool == "AskUserQuestion" || p.Tool == TrustTool }
 
 // Event is one input to the state machine.
 type Event struct {
@@ -110,6 +117,9 @@ var DefaultConfig = Config{StallAfter: 5 * time.Minute}
 // Session is everything the state machine tracks for one session.
 type Session struct {
 	ID              string
+	Name            string
+	Goal            string // first prompt, for owned sessions
+	Window          string // tmux window id, for owned sessions
 	Cwd             string
 	TranscriptPath  string
 	PermissionMode  string
@@ -122,18 +132,34 @@ type Session struct {
 	LastMessage     string
 	AskingHeuristic bool // Asking came from "ends with ?", not from a real question
 	Pending         []Pending
+	Recent          []string // last finished tool calls, newest last
 }
 
 // Apply returns the session after event e.
 func Apply(s Session, e Event, cfg Config) Session {
-	s.Pending = append([]Pending(nil), s.Pending...) // never alias the caller's slice
-	if e.Kind != Ack && e.Kind != Tick {
+	s.Pending = append([]Pending(nil), s.Pending...) // never alias the caller's slices
+	s.Recent = append([]string(nil), s.Recent...)
+	if e.Kind != Ack && e.Kind != Tick && e.Kind != TrustPrompt {
 		s.LastEventAt = e.At
 	}
 	switch e.Kind {
 	case SessionStart:
-		if s.State == Starting || s.State == Ended {
+		before := len(s.Pending)
+		s.Pending = dropTool(s.Pending, TrustTool)
+		trusted := len(s.Pending) != before
+		if s.State == Starting || s.State == Ended || trusted && s.State == Asking && len(s.Pending) == 0 {
+			s.Activity = ""
 			s = setState(s, Idle, e.At)
+		}
+	case TrustPrompt:
+		if s.State == Starting && len(s.Pending) == 0 {
+			s.Pending = append(s.Pending, Pending{
+				ID: "trust", Tool: TrustTool, Summary: "Trust this folder?", Since: e.At,
+				// As on screen (2.1.346): the default, highlighted, is "No, exit".
+				Questions: []proto.Question{{Question: "Do you trust this folder?", Options: []string{"No, exit", "Yes, I trust this folder"}}},
+			})
+			s.Activity = "Trust folder?"
+			s = settle(s, e.At)
 		}
 	case PromptSubmit:
 		s.Pending = nil
@@ -148,6 +174,10 @@ func Apply(s Session, e Event, cfg Config) Session {
 		}
 	case PostTool:
 		s.Activity = "✓ " + e.Summary
+		s.Recent = append(s.Recent, e.Summary)
+		if len(s.Recent) > RecentMax {
+			s.Recent = s.Recent[len(s.Recent)-RecentMax:]
+		}
 		// The tool ran, so its request was granted, possibly on screen. Answering
 		// "Yes" on screen does not kill the shim (live test), so clear it here.
 		s.Pending = dropRan(s.Pending, e.Tool, e.Key)
@@ -235,6 +265,16 @@ func setState(s Session, st State, at time.Time) Session {
 		s.Since = at
 	}
 	return s
+}
+
+func dropTool(ps []Pending, tool string) []Pending {
+	out := ps[:0]
+	for _, p := range ps {
+		if p.Tool != tool {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func dropID(ps []Pending, id string) []Pending {

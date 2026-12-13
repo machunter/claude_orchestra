@@ -23,3 +23,20 @@ func Socket() string { return filepath.Join(Home(), "orchestra.sock") }
 
 // EventLog is the append-only log of raw hook events.
 func EventLog() string { return filepath.Join(Home(), "events.jsonl") }
+
+// Settings is the --settings file with orchestra's hooks, passed to every owned session.
+func Settings() string { return filepath.Join(Home(), "settings.json") }
+
+// TmuxConf is the config orchestra's tmux server starts with.
+func TmuxConf() string { return filepath.Join(Home(), "tmux.conf") }
+
+// DaemonLog receives the output of a daemon started in the background.
+func DaemonLog() string { return filepath.Join(Home(), "daemon.log") }
+
+// TmuxSocket names orchestra's tmux server (tmux -L): $ORCHESTRA_TMUX, else "orchestra".
+func TmuxSocket() string {
+	if s := os.Getenv("ORCHESTRA_TMUX"); s != "" {
+		return s
+	}
+	return "orchestra"
+}

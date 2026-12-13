@@ -1,0 +1,83 @@
+# Spike results (2026-12-12)
+
+Run against Claude Code 2.1.346 (Haiku, `--permission-mode default`), in a separate tmux server (`-L orch-spike`), with the hook logger in `spikes/hook.py`. Scripts are in `spikes/`.
+
+## Summary
+
+| # | Question | Result |
+|---|----------|--------|
+| S1 | PermissionRequest replies | ✅ All three work. **Native prompt runs in parallel with the hook** (see F1). |
+| S2 | Long hold, timeout | ✅ Held 95 s with `timeout: 900`. On timeout the hook is killed, its late answer is ignored, and the native prompt stays. |
+| S3 | `--settings` hooks merge | ✅ Project hooks and `--settings` hooks both fire for the same event. |
+| S4 | tmux control | ✅ Prompt text, multi-line (bracketed paste), digit picks in pickers and native prompts, Escape interrupt. |
+| S5 | Stop → Asking heuristic | ⚠ Useful but noisy. Keep it as a soft signal. |
+
+## Findings that change the design
+
+**F1. Claude's own prompt appears alongside the waiting hook; first answer wins.**
+Claude shows its permission dialog in the pane while our hook is still holding, and fires `Notification{permission_prompt}` about 6 s later.
+- If the hook answers first, the dialog closes ("Allowed by PermissionRequest hook").
+- If the user answers in the pane first, **Claude kills the hook process immediately** and ignores its output.
+
+Consequences:
+- "Attaching releases the request" isn't needed: the native prompt is already there when you attach.
+- The daemon learns about an on-screen answer from **the shim's socket closing** without a reply.
+- The D5 fallback is automatic. At `approval_timeout` the daemon simply stops offering the decision in the list, and the native prompt is still there.
+
+**F2. Reply format (confirmed):**
+```json
+{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}
+{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"…"}}}
+```
+- No output → no decision.
+- The deny message reaches Claude, and it acts on it (it retried with the suggested filename).
+- Input keys: `session_id, transcript_path, cwd, permission_mode, tool_name, tool_input, permission_suggestions, context_window{context_window_size}, model, effort, prompt_id`.
+- `permission_suggestions` holds the rules Claude would offer on "always allow" (e.g. `addDirectories`, `setMode`). Those can feed the `A`/`R` keys.
+
+**F3. `AskUserQuestion` goes through `PermissionRequest` too,** with the full questions and options in `tool_input`.
+- Orchestra can show the options in the list and answer with `send-keys <digit>` (verified: `2` selected "Green" directly).
+- Not yet tested: whether the hook can answer directly with `updatedInput`.
+
+**F4. Interrupts produce no `Stop` event.**
+- Both Escape and a native "No" end the turn silently from the hooks' point of view.
+- The transcript records a user entry `[Request interrupted by user]`.
+- So the transcript tailer is needed in the MVP for correct Done detection, not only later for cost.
+
+**F5. Folder trust dialog comes before any hook.**
+- A first session in a new folder shows "Do you trust this folder?", **defaulting to "No, exit"**, and no hook fires until it's answered.
+- Orchestra must detect it: no `SessionStart` within ~3 s, so read the pane with `capture-pane` and look for "trust".
+- It then shows the session as 🟠 "Trust folder?". Answering it only takes `Down Enter`, but it needs your explicit OK.
+
+**F6. Claude starts turns on its own.** When a background shell finishes, Claude starts a new turn (`UserPromptSubmit` without user input). States must not assume every turn was started by you.
+
+**F7. `Notification{idle_prompt}` is unreliable.** It fired once *before* `Stop` on a new turn. Use it only as a hint, never for state transitions.
+
+**F8. Context %:** hook input only gives the window size. Usage comes from the transcript's `usage` fields.
+
+## Found while building step 2 (live tests)
+
+**F9. Answering "Yes" on screen does *not* kill the hook** (only "No" does, F1). The shim keeps waiting until its timeout.
+- Fix: when the tool's `PostToolUse` arrives, the daemon matches it to the held request (same tool and input, else the oldest for that tool), clears it, and tells that shim "no decision" so it exits silently.
+- `Stop`, `StopFailure`, `SessionEnd` and interrupts release every held hook of the session.
+
+**F10. A turn interrupted before any output leaves no trace:** no hook, no transcript marker. Claude puts the prompt back in the input box.
+- Today this is caught only by stall detection (5 min).
+- Planned fix in step 3 (owned sessions): when a Working session goes quiet, read the pane and check for Claude's busy indicator.
+
+## Environment notes
+
+- **Your default permission mode is `auto`.** Sessions in auto mode will rarely send `PermissionRequest`, because the classifier decides. Orchestra should start sessions in your default mode, show the mode on the row, and let the wizard override it. In auto mode the value is mostly the 🟠 Asking/Done tracking.
+- **Your global hooks keep running alongside.** Your iTerm2 `cc-status` hooks and the `rtk` Bash hook stayed active, and orchestra's hooks coexisted with them without problems.
+- **tmux warns that `focus-events` is off.** Orchestra's own tmux config should set `focus-events on`.
+
+## S5 numbers
+
+1232 turn ends from 374 recent transcripts. "Short reply" = the next user message is under 25 characters or starts like yes/ok/1/option.
+
+| Rule | Flagged | Short reply after flagged | after not flagged |
+|------|---------|----------|-----------|
+| last line ends with `?` | 20% | 76% | 48% |
+| `?` in last 3 lines | 32% | 74% | 44% |
+| numbered options + `?` | 8% | 78% | 52% |
+
+Decision: Asking = `AskUserQuestion` (exact), **or** the last line ends with `?` (heuristic, marked as such). A mistake costs little, because Done and Asking both need you and sit next to each other in the list.

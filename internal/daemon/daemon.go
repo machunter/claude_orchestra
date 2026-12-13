@@ -1,0 +1,499 @@
+// Package daemon is orchestra's long-running service: it receives hook events,
+// runs the state machine, holds permission requests and serves snapshots.
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	"orchestra/internal/proto"
+	"orchestra/internal/state"
+	"orchestra/internal/transcript"
+)
+
+// Config configures a Server.
+type Config struct {
+	Socket          string
+	EventLog        string        // raw hook events, appended; empty disables
+	ApprovalTimeout time.Duration // D5: after this, hand the request to Claude's own prompt
+	TickEvery       time.Duration
+	TranscriptPoll  time.Duration
+	State           state.Config
+	Host            string
+	Now             func() time.Time
+}
+
+func (c *Config) defaults() {
+	if c.ApprovalTimeout == 0 {
+		c.ApprovalTimeout = 10 * time.Minute
+	}
+	if c.TickEvery == 0 {
+		c.TickEvery = 5 * time.Second
+	}
+	if c.TranscriptPoll == 0 {
+		c.TranscriptPoll = 500 * time.Millisecond
+	}
+	if c.State == (state.Config{}) {
+		c.State = state.DefaultConfig
+	}
+	if c.Host == "" {
+		c.Host = "local"
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+}
+
+// Server is the daemon.
+type Server struct {
+	cfg Config
+
+	mu       sync.Mutex
+	sessions map[string]state.Session
+	tailers  map[string]context.CancelFunc
+	waiters  map[string]*waiter // request id → held hook
+	subs     map[chan proto.Snapshot]struct{}
+	nextReq  int
+	logMu    sync.Mutex
+	log      *os.File
+	ctx      context.Context
+}
+
+// waiter is a held PermissionRequest hook.
+type waiter struct {
+	session string
+	tool    string
+	key     string
+	seq     int // arrival order, for oldest-first release
+	ch      chan proto.HookReply
+}
+
+// New returns a server; call Serve to run it.
+func New(cfg Config) *Server {
+	cfg.defaults()
+	return &Server{
+		cfg:      cfg,
+		sessions: map[string]state.Session{},
+		tailers:  map[string]context.CancelFunc{},
+		waiters:  map[string]*waiter{},
+		subs:     map[chan proto.Snapshot]struct{}{},
+	}
+}
+
+// ErrAlreadyRunning means another daemon answers on the socket.
+var ErrAlreadyRunning = errors.New("orchestra daemon already running")
+
+// Listen claims the socket, removing a stale one left by a dead daemon.
+func Listen(sock string) (net.Listener, error) {
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		return nil, err
+	}
+	if c, err := net.DialTimeout("unix", sock, 300*time.Millisecond); err == nil {
+		c.Close()
+		return nil, ErrAlreadyRunning
+	}
+	_ = os.Remove(sock)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		return nil, err
+	}
+	_ = os.Chmod(sock, 0o600)
+	return ln, nil
+}
+
+// Serve accepts connections on ln until ctx is cancelled.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	s.ctx = ctx
+	if s.cfg.EventLog != "" {
+		f, err := os.OpenFile(s.cfg.EventLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return err
+		}
+		s.log = f
+		defer f.Close()
+	}
+	go func() {
+		<-ctx.Done()
+		ln.Close()
+	}()
+	go s.ticker(ctx)
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		go s.handle(conn)
+	}
+}
+
+func (s *Server) ticker(ctx context.Context) {
+	t := time.NewTicker(s.cfg.TickEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.mu.Lock()
+			now := s.cfg.Now()
+			changed := false
+			for id, sess := range s.sessions {
+				next := state.Apply(sess, state.Event{Kind: state.Tick, At: now}, s.cfg.State)
+				if next.State != sess.State || next.Activity != sess.Activity {
+					changed = true
+				}
+				s.sessions[id] = next
+			}
+			s.mu.Unlock()
+			if changed {
+				s.broadcast()
+			}
+		}
+	}
+}
+
+func (s *Server) handle(conn net.Conn) {
+	r := bufio.NewReader(conn)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		conn.Close()
+		return
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+	var msg proto.Msg
+	if json.Unmarshal(line, &msg) != nil {
+		conn.Close()
+		return
+	}
+	switch msg.Type {
+	case proto.TypeHook:
+		s.handleHook(conn, r, msg)
+	case proto.TypeList:
+		defer conn.Close()
+		_ = json.NewEncoder(conn).Encode(s.Snapshot())
+	case proto.TypeSubscribe:
+		s.handleSubscribe(conn)
+	default:
+		conn.Close()
+	}
+}
+
+func (s *Server) logEvent(msg proto.Msg) {
+	if s.log == nil {
+		return
+	}
+	rec, _ := json.Marshal(struct {
+		At time.Time `json:"at"`
+		proto.Msg
+	}{s.cfg.Now(), msg})
+	s.logMu.Lock()
+	_, _ = s.log.Write(append(rec, '\n'))
+	s.logMu.Unlock()
+}
+
+// eventKinds maps hook event names to state machine events.
+var eventKinds = map[string]state.Kind{
+	"SessionStart":       state.SessionStart,
+	"UserPromptSubmit":   state.PromptSubmit,
+	"PreToolUse":         state.PreTool,
+	"PostToolUse":        state.PostTool,
+	"PostToolUseFailure": state.PostTool,
+	"Notification":       state.Notification,
+	"Stop":               state.Stop,
+	"StopFailure":        state.StopFailure,
+	"SessionEnd":         state.SessionEnd,
+}
+
+func (s *Server) handleHook(conn net.Conn, r *bufio.Reader, msg proto.Msg) {
+	s.logEvent(msg)
+	var p proto.HookPayload
+	if json.Unmarshal(msg.Payload, &p) != nil {
+		conn.Close()
+		return
+	}
+	id := msg.OrchestraID
+	if id == "" {
+		id = p.SessionID
+	}
+	if id == "" {
+		conn.Close()
+		return
+	}
+	now := s.cfg.Now()
+	s.touch(id, msg.OrchestraID != "", p)
+
+	if msg.Event == "PermissionRequest" {
+		s.holdPermission(conn, r, id, p, now)
+		return
+	}
+	defer conn.Close()
+	kind, ok := eventKinds[msg.Event]
+	if ok {
+		e := state.Event{Kind: kind, At: now, Tool: p.ToolName, NotificationType: p.NotificationType}
+		switch kind {
+		case state.PromptSubmit:
+			e.Text = p.Prompt
+		case state.Stop:
+			e.Text = p.LastAssistantMessage
+		case state.PreTool, state.PostTool:
+			e.Summary = state.Summarize(p.ToolName, p.ToolInput)
+			e.Key = state.InputKey(p.ToolName, p.ToolInput)
+		}
+		// Apply first, then release held hooks: the state machine must match
+		// the tool call that ran before the released hook's close arrives.
+		s.apply(id, e)
+		switch kind {
+		case state.PostTool:
+			// The tool ran, so it was granted (maybe on screen, which leaves
+			// the shim running): let its held hook exit quietly.
+			s.release(id, p.ToolName, e.Key, false)
+		case state.Stop, state.StopFailure, state.SessionEnd:
+			s.release(id, "", "", true)
+		}
+	}
+	// Ack so the shim exits only after the event is applied: this keeps
+	// events from one session in order.
+	_, _ = conn.Write([]byte("{}\n"))
+}
+
+// touch creates the session if needed and records its metadata.
+func (s *Server) touch(id string, owned bool, p proto.HookPayload) {
+	s.mu.Lock()
+	sess, ok := s.sessions[id]
+	if !ok {
+		sess = state.Session{ID: id, State: state.Starting, Since: s.cfg.Now(), Owned: owned}
+	}
+	if p.Cwd != "" {
+		sess.Cwd = p.Cwd
+	}
+	if p.PermissionMode != "" {
+		sess.PermissionMode = p.PermissionMode
+	}
+	if p.Model != "" {
+		sess.Model = p.Model
+	}
+	startTail := false
+	if p.TranscriptPath != "" && sess.TranscriptPath != p.TranscriptPath {
+		sess.TranscriptPath = p.TranscriptPath
+		startTail = true
+	}
+	s.sessions[id] = sess
+	if startTail && s.ctx != nil {
+		if cancel, ok := s.tailers[id]; ok {
+			cancel()
+		}
+		ctx, cancel := context.WithCancel(s.ctx)
+		s.tailers[id] = cancel
+		go transcript.Follow(ctx, p.TranscriptPath, s.cfg.TranscriptPoll, func(ev transcript.Event) {
+			if ev == transcript.Interrupted {
+				s.apply(id, state.Event{Kind: state.Interrupted, At: s.cfg.Now()})
+				s.release(id, "", "", true)
+			}
+		})
+	}
+	s.mu.Unlock()
+}
+
+func (s *Server) holdPermission(conn net.Conn, r *bufio.Reader, id string, p proto.HookPayload, now time.Time) {
+	defer conn.Close()
+	s.mu.Lock()
+	s.nextReq++
+	reqID := "r" + strconv.Itoa(s.nextReq)
+	decide := make(chan proto.HookReply, 1)
+	key := state.InputKey(p.ToolName, p.ToolInput)
+	s.waiters[reqID] = &waiter{session: id, tool: p.ToolName, key: key, seq: s.nextReq, ch: decide}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.waiters, reqID)
+		s.mu.Unlock()
+	}()
+
+	pend := &state.Pending{ID: reqID, Tool: p.ToolName, Key: key, Summary: state.Summarize(p.ToolName, p.ToolInput), Since: now}
+	if p.ToolName == "AskUserQuestion" {
+		pend.Questions = state.ParseQuestions(p.ToolInput)
+	}
+	s.apply(id, state.Event{Kind: state.PermissionRequest, At: now, Tool: p.ToolName, Pending: pend})
+
+	closed := make(chan struct{})
+	go func() { // the shim never sends more; EOF means it exited or was killed
+		_, _ = r.ReadByte()
+		close(closed)
+	}()
+	timer := time.NewTimer(s.cfg.ApprovalTimeout)
+	defer timer.Stop()
+
+	select {
+	case reply := <-decide:
+		_ = json.NewEncoder(conn).Encode(reply)
+		s.apply(id, state.Event{Kind: state.PermissionClosed, At: s.cfg.Now(), RequestID: reqID})
+	case <-timer.C:
+		_ = json.NewEncoder(conn).Encode(proto.HookReply{Decision: proto.DecisionNone})
+		s.apply(id, state.Event{Kind: state.PermissionReleased, At: s.cfg.Now(), RequestID: reqID})
+	case <-closed:
+		s.apply(id, state.Event{Kind: state.PermissionClosed, At: s.cfg.Now(), RequestID: reqID})
+	case <-s.ctx.Done():
+	}
+}
+
+// Decide answers a held request. Approvals are not exposed to clients yet
+// (build step 4); this exists for tests and the next step.
+func (s *Server) Decide(reqID string, reply proto.HookReply) error {
+	s.mu.Lock()
+	w, ok := s.waiters[reqID]
+	s.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("no pending request %s", reqID)
+	}
+	select {
+	case w.ch <- reply:
+		return nil
+	default:
+		return fmt.Errorf("request %s already decided", reqID)
+	}
+}
+
+// release lets held hooks of a session exit with no decision: all of them, or
+// the one for the tool call that just ran (same input, else oldest same tool).
+// Claude has already moved past these requests.
+func (s *Server) release(session, tool, key string, all bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var exact, oldest *waiter
+	for _, w := range s.waiters {
+		if w.session != session {
+			continue
+		}
+		if all {
+			nonBlockingSend(w.ch, proto.HookReply{Decision: proto.DecisionNone})
+			continue
+		}
+		if w.tool != tool {
+			continue
+		}
+		if w.key == key && (exact == nil || w.seq < exact.seq) {
+			exact = w
+		}
+		if oldest == nil || w.seq < oldest.seq {
+			oldest = w
+		}
+	}
+	if exact != nil {
+		oldest = exact
+	}
+	if oldest != nil {
+		nonBlockingSend(oldest.ch, proto.HookReply{Decision: proto.DecisionNone})
+	}
+}
+
+func nonBlockingSend(ch chan proto.HookReply, r proto.HookReply) {
+	select {
+	case ch <- r:
+	default:
+	}
+}
+
+func (s *Server) apply(id string, e state.Event) {
+	s.mu.Lock()
+	sess, ok := s.sessions[id]
+	if !ok {
+		sess = state.Session{ID: id, State: state.Starting, Since: e.At}
+	}
+	s.sessions[id] = state.Apply(sess, e, s.cfg.State)
+	s.mu.Unlock()
+	s.broadcast()
+}
+
+// Snapshot returns every session, most urgent first.
+func (s *Server) Snapshot() proto.Snapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snap := proto.Snapshot{Type: "snapshot", At: s.cfg.Now(), Sessions: []proto.SessionView{}}
+	list := make([]state.Session, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		list = append(list, sess)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if a.State.Urgency() != b.State.Urgency() {
+			return a.State.Urgency() < b.State.Urgency()
+		}
+		if !a.Since.Equal(b.Since) {
+			return a.Since.Before(b.Since)
+		}
+		return a.ID < b.ID
+	})
+	for _, sess := range list {
+		v := proto.SessionView{
+			ID: sess.ID, Host: s.cfg.Host, Cwd: sess.Cwd, State: sess.State.String(), Since: sess.Since,
+			Activity: sess.Activity, LastMessage: sess.LastMessage, AskingHeuristic: sess.AskingHeuristic,
+			PermissionMode: sess.PermissionMode, Model: sess.Model, Owned: sess.Owned,
+		}
+		for _, p := range sess.Pending {
+			v.Pending = append(v.Pending, proto.PendingView{
+				ID: p.ID, Tool: p.Tool, Summary: p.Summary, Questions: p.Questions, Since: p.Since, Released: p.Released,
+			})
+		}
+		snap.Sessions = append(snap.Sessions, v)
+	}
+	return snap
+}
+
+func (s *Server) handleSubscribe(conn net.Conn) {
+	defer conn.Close()
+	ch := make(chan proto.Snapshot, 1)
+	s.mu.Lock()
+	s.subs[ch] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.subs, ch)
+		s.mu.Unlock()
+	}()
+	enc := json.NewEncoder(conn)
+	if enc.Encode(s.Snapshot()) != nil {
+		return
+	}
+	for {
+		select {
+		case snap := <-ch:
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if enc.Encode(snap) != nil {
+				return
+			}
+		case <-s.ctx.Done():
+			return
+		}
+	}
+}
+
+// broadcast sends a fresh snapshot to every subscriber, replacing any it hasn't read yet.
+func (s *Server) broadcast() {
+	snap := s.Snapshot()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.subs {
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- snap:
+		default:
+		}
+	}
+}

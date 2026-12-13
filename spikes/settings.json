@@ -1,0 +1,95 @@
+{
+ "hooks": {
+  "SessionStart": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "/Volumes/MindExt/claude_orchestra/spikes/hook.py SessionStart"
+     }
+    ]
+   }
+  ],
+  "UserPromptSubmit": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "/Volumes/MindExt/claude_orchestra/spikes/hook.py UserPromptSubmit"
+     }
+    ]
+   }
+  ],
+  "PreToolUse": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "/Volumes/MindExt/claude_orchestra/spikes/hook.py PreToolUse"
+     }
+    ]
+   }
+  ],
+  "PostToolUse": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "/Volumes/MindExt/claude_orchestra/spikes/hook.py PostToolUse"
+     }
+    ]
+   }
+  ],
+  "PermissionRequest": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "/Volumes/MindExt/claude_orchestra/spikes/hook.py PermissionRequest",
+      "timeout": 900
+     }
+    ]
+   }
+  ],
+  "Notification": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "/Volumes/MindExt/claude_orchestra/spikes/hook.py Notification"
+     }
+    ]
+   }
+  ],
+  "Stop": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "/Volumes/MindExt/claude_orchestra/spikes/hook.py Stop"
+     }
+    ]
+   }
+  ],
+  "StopFailure": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "/Volumes/MindExt/claude_orchestra/spikes/hook.py StopFailure"
+     }
+    ]
+   }
+  ],
+  "SessionEnd": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "/Volumes/MindExt/claude_orchestra/spikes/hook.py SessionEnd"
+     }
+    ]
+   }
+  ]
+ }
+}

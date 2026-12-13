@@ -1,0 +1,224 @@
+// Command orchestra manages many Claude Code sessions from one place.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"orchestra/internal/daemon"
+	"orchestra/internal/hook"
+	"orchestra/internal/paths"
+	"orchestra/internal/proto"
+)
+
+const usage = `orchestra — one place to manage many Claude Code sessions
+
+  orchestra daemon [--approval-timeout 10m]   run the background service
+  orchestra hook <Event>                      hook shim (Claude Code runs this)
+  orchestra list [--watch]                    show sessions, most urgent first
+  orchestra hooks-json                        print --settings JSON with orchestra's hooks
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "hook":
+		event := ""
+		if len(os.Args) > 2 {
+			event = os.Args[2]
+		}
+		os.Exit(hook.Run(event, os.Stdin, os.Stdout, paths.Socket()))
+	case "daemon":
+		os.Exit(runDaemon(os.Args[2:]))
+	case "list":
+		os.Exit(runList(os.Args[2:]))
+	case "hooks-json":
+		os.Exit(runHooksJSON(os.Args[2:]))
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+}
+
+func runDaemon(args []string) int {
+	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
+	timeout := fs.Duration("approval-timeout", 10*time.Minute, "hand a request to Claude's own prompt after this long")
+	_ = fs.Parse(args)
+
+	ln, err := daemon.Listen(paths.Socket())
+	if errors.Is(err, daemon.ErrAlreadyRunning) {
+		fmt.Fprintln(os.Stderr, "orchestra: daemon already running")
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	defer os.Remove(paths.Socket())
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	srv := daemon.New(daemon.Config{
+		Socket:          paths.Socket(),
+		EventLog:        paths.EventLog(),
+		ApprovalTimeout: *timeout,
+	})
+	fmt.Fprintf(os.Stderr, "orchestra daemon listening on %s\n", paths.Socket())
+	if err := srv.Serve(ctx, ln); err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	return 0
+}
+
+func runList(args []string) int {
+	fs := flag.NewFlagSet("list", flag.ExitOnError)
+	watch := fs.Bool("watch", false, "keep printing on every change")
+	asJSON := fs.Bool("json", false, "print raw snapshots")
+	_ = fs.Parse(args)
+
+	conn, err := net.DialTimeout("unix", paths.Socket(), time.Second)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra: daemon not running (start it with: orchestra daemon)")
+		return 1
+	}
+	defer conn.Close()
+	typ := proto.TypeList
+	if *watch {
+		typ = proto.TypeSubscribe
+	}
+	_ = json.NewEncoder(conn).Encode(proto.Msg{Type: typ})
+	r := bufio.NewReader(conn)
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			if err == io.EOF {
+				return 0
+			}
+			return 1
+		}
+		if *asJSON {
+			os.Stdout.Write(line)
+			continue
+		}
+		var snap proto.Snapshot
+		if json.Unmarshal(line, &snap) != nil {
+			continue
+		}
+		if *watch {
+			fmt.Print("\033[H\033[2J")
+		}
+		printSnapshot(os.Stdout, snap)
+		if !*watch {
+			return 0
+		}
+	}
+}
+
+var glyph = map[string]string{
+	"blocked": "🔴", "asking": "🟠", "done": "🟡", "stalled": "🟣",
+	"working": "🟢", "starting": "🟢", "idle": "⚪", "ended": "⚫",
+}
+
+func printSnapshot(w io.Writer, snap proto.Snapshot) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(tw, "  STATE\tFOR\tSESSION\tFOLDER\tMODE\tACTIVITY\n")
+	for _, s := range snap.Sessions {
+		state := s.State
+		if s.State == "asking" && s.AskingHeuristic {
+			state += "?"
+		}
+		activity := s.Activity
+		if s.LastMessage != "" && (s.State == "done" || s.State == "asking") {
+			activity = "“" + oneLine(s.LastMessage, 70) + "”"
+		}
+		fmt.Fprintf(tw, "%s %s\t%s\t%s\t%s\t%s\t%s\n", glyph[s.State], state, ago(snap.At.Sub(s.Since)),
+			shortID(s.ID), filepath.Base(s.Cwd), s.PermissionMode, activity)
+		for _, p := range s.Pending {
+			label := "waiting for you"
+			if p.Released {
+				label = "waiting in session"
+			}
+			fmt.Fprintf(tw, "\t\t\t\t\t  ↳ %s (%s, %s)\n", p.Summary, label, ago(snap.At.Sub(p.Since)))
+			for _, q := range p.Questions {
+				opts := make([]string, len(q.Options))
+				for i, o := range q.Options {
+					opts[i] = fmt.Sprintf("%d. %s", i+1, o)
+				}
+				fmt.Fprintf(tw, "\t\t\t\t\t    %s  %s\n", q.Question, strings.Join(opts, "  "))
+			}
+		}
+	}
+	tw.Flush()
+	if len(snap.Sessions) == 0 {
+		fmt.Fprintln(w, "  (no sessions yet)")
+	}
+}
+
+func runHooksJSON(args []string) int {
+	fs := flag.NewFlagSet("hooks-json", flag.ExitOnError)
+	timeout := fs.Duration("approval-timeout", 10*time.Minute, "must match the daemon's")
+	_ = fs.Parse(args)
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	exe, _ = filepath.EvalSymlinks(exe)
+	events := []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+		"PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd"}
+	hooks := map[string]any{}
+	for _, ev := range events {
+		h := map[string]any{"type": "command", "command": fmt.Sprintf("%q hook %s", exe, ev)}
+		if ev == "PermissionRequest" {
+			h["timeout"] = int((*timeout + time.Minute).Seconds())
+		} else {
+			h["timeout"] = 5
+		}
+		hooks[ev] = []any{map[string]any{"hooks": []any{h}}}
+	}
+	out, _ := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
+	fmt.Println(string(out))
+	return 0
+}
+
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+func oneLine(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
+}
+
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+	default:
+		return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+	}
+}

@@ -1,0 +1,95 @@
+// Package proto defines the newline-delimited JSON messages on the daemon socket.
+package proto
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Message types a client sends as its first line.
+const (
+	TypeHook      = "hook"      // from the hook shim
+	TypeList      = "list"      // one snapshot, then close
+	TypeSubscribe = "subscribe" // snapshot now and after every change
+)
+
+// Msg is the first line every connection sends.
+type Msg struct {
+	Type        string          `json:"type"`
+	Event       string          `json:"event,omitempty"`        // hook event name
+	OrchestraID string          `json:"orchestra_id,omitempty"` // $ORCHESTRA_SESSION, if set
+	Payload     json.RawMessage `json:"payload,omitempty"`      // hook stdin, verbatim
+}
+
+// Decisions the daemon can return for a PermissionRequest.
+const (
+	DecisionNone  = "none" // no decision: Claude's own prompt handles it
+	DecisionAllow = "allow"
+	DecisionDeny  = "deny"
+)
+
+// HookReply answers a PermissionRequest hook.
+type HookReply struct {
+	Decision string `json:"decision"`
+	Message  string `json:"message,omitempty"`
+}
+
+// HookPayload holds the fields orchestra reads from Claude's hook input.
+type HookPayload struct {
+	SessionID            string          `json:"session_id"`
+	TranscriptPath       string          `json:"transcript_path"`
+	Cwd                  string          `json:"cwd"`
+	PermissionMode       string          `json:"permission_mode"`
+	Model                string          `json:"model"`
+	ToolName             string          `json:"tool_name"`
+	ToolInput            json.RawMessage `json:"tool_input"`
+	Prompt               string          `json:"prompt"`
+	NotificationType     string          `json:"notification_type"`
+	Message              string          `json:"message"`
+	LastAssistantMessage string          `json:"last_assistant_message"`
+	Source               string          `json:"source"`
+	Reason               string          `json:"reason"`
+	ContextWindow        struct {
+		Size int `json:"context_window_size"`
+	} `json:"context_window"`
+}
+
+// Question is one AskUserQuestion question.
+type Question struct {
+	Header   string   `json:"header"`
+	Question string   `json:"question"`
+	Options  []string `json:"options"`
+}
+
+// PendingView is a held permission request or question.
+type PendingView struct {
+	ID        string     `json:"id"`
+	Tool      string     `json:"tool"`
+	Summary   string     `json:"summary"`
+	Questions []Question `json:"questions,omitempty"`
+	Since     time.Time  `json:"since"`
+	Released  bool       `json:"released"` // timed out: waiting in the session's own prompt
+}
+
+// SessionView is what clients see of a session.
+type SessionView struct {
+	ID              string        `json:"id"`
+	Host            string        `json:"host"`
+	Cwd             string        `json:"cwd"`
+	State           string        `json:"state"`
+	Since           time.Time     `json:"since"`
+	Activity        string        `json:"activity"`
+	LastMessage     string        `json:"last_message,omitempty"`
+	AskingHeuristic bool          `json:"asking_heuristic,omitempty"`
+	PermissionMode  string        `json:"permission_mode,omitempty"`
+	Model           string        `json:"model,omitempty"`
+	Owned           bool          `json:"owned"`
+	Pending         []PendingView `json:"pending,omitempty"`
+}
+
+// Snapshot is the daemon's full state, sent to list/subscribe clients.
+type Snapshot struct {
+	Type     string        `json:"type"` // "snapshot"
+	At       time.Time     `json:"at"`
+	Sessions []SessionView `json:"sessions"`
+}

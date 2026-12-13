@@ -1,0 +1,281 @@
+// Package state is the per-session state machine. It is pure: Apply takes a
+// session and an event and returns the new session, with no I/O.
+package state
+
+import (
+	"strings"
+	"time"
+
+	"orchestra/internal/proto"
+)
+
+// State is a session's single attention state.
+type State int
+
+const (
+	Starting State = iota
+	Working
+	Blocked
+	Asking
+	Done
+	Stalled
+	Idle
+	Ended
+)
+
+var names = [...]string{"starting", "working", "blocked", "asking", "done", "stalled", "idle", "ended"}
+
+func (s State) String() string {
+	if int(s) < len(names) {
+		return names[s]
+	}
+	return "unknown"
+}
+
+// Urgency orders the inbox: lower sorts first.
+func (s State) Urgency() int {
+	switch s {
+	case Blocked:
+		return 0
+	case Asking:
+		return 1
+	case Done:
+		return 2
+	case Stalled:
+		return 3
+	case Working, Starting:
+		return 4
+	case Idle:
+		return 5
+	default:
+		return 6
+	}
+}
+
+// Kind is the type of an event fed to Apply.
+type Kind int
+
+const (
+	SessionStart Kind = iota
+	PromptSubmit
+	PreTool
+	PostTool
+	PermissionRequest // a hook is holding a request (Pending set on the event)
+	PermissionClosed  // the shim's connection closed: answered on screen, or Claude moved on
+	PermissionReleased
+	Notification
+	Stop
+	StopFailure
+	SessionEnd
+	Interrupted // transcript: "[Request interrupted by user]"
+	Ack         // user marked the session seen
+	Tick        // timer, for stall detection
+)
+
+// Pending is a held permission request or AskUserQuestion.
+type Pending struct {
+	ID        string
+	Tool      string
+	Key       string // InputKey of the request
+	Summary   string
+	Questions []proto.Question
+	Since     time.Time
+	Released  bool // approval timeout passed; the shim has exited
+}
+
+// IsQuestion reports whether this pending item is an AskUserQuestion.
+func (p Pending) IsQuestion() bool { return p.Tool == "AskUserQuestion" }
+
+// Event is one input to the state machine.
+type Event struct {
+	Kind             Kind
+	At               time.Time
+	Tool             string
+	Key              string // InputKey, for PostTool
+	Summary          string // one-line activity summary for tool events
+	Text             string // prompt, or last assistant message on Stop
+	NotificationType string
+	Pending          *Pending // for PermissionRequest
+	RequestID        string   // for PermissionClosed / PermissionReleased
+}
+
+// Config holds tunables.
+type Config struct {
+	StallAfter time.Duration
+}
+
+// DefaultConfig is used when nothing is configured.
+var DefaultConfig = Config{StallAfter: 5 * time.Minute}
+
+// Session is everything the state machine tracks for one session.
+type Session struct {
+	ID              string
+	Cwd             string
+	TranscriptPath  string
+	PermissionMode  string
+	Model           string
+	Owned           bool
+	State           State
+	Since           time.Time // when State last changed
+	LastEventAt     time.Time // last sign of life from Claude
+	Activity        string
+	LastMessage     string
+	AskingHeuristic bool // Asking came from "ends with ?", not from a real question
+	Pending         []Pending
+}
+
+// Apply returns the session after event e.
+func Apply(s Session, e Event, cfg Config) Session {
+	s.Pending = append([]Pending(nil), s.Pending...) // never alias the caller's slice
+	if e.Kind != Ack && e.Kind != Tick {
+		s.LastEventAt = e.At
+	}
+	switch e.Kind {
+	case SessionStart:
+		if s.State == Starting || s.State == Ended {
+			s = setState(s, Idle, e.At)
+		}
+	case PromptSubmit:
+		s.Pending = nil
+		s.AskingHeuristic = false
+		s.LastMessage = ""
+		s.Activity = "thinking"
+		s = setState(s, Working, e.At)
+	case PreTool:
+		s.Activity = e.Summary
+		if len(s.Pending) == 0 {
+			s = setState(s, Working, e.At)
+		}
+	case PostTool:
+		s.Activity = "✓ " + e.Summary
+		// The tool ran, so its request was granted, possibly on screen. Answering
+		// "Yes" on screen does not kill the shim (live test), so clear it here.
+		s.Pending = dropRan(s.Pending, e.Tool, e.Key)
+		s = settle(s, e.At)
+	case PermissionRequest:
+		if e.Pending != nil {
+			s.Pending = append(s.Pending, *e.Pending)
+		}
+		s = settle(s, e.At)
+	case PermissionClosed:
+		before := len(s.Pending)
+		s.Pending = dropID(s.Pending, e.RequestID)
+		if len(s.Pending) != before {
+			s = settle(s, e.At)
+		}
+	case PermissionReleased:
+		for i := range s.Pending {
+			if s.Pending[i].ID == e.RequestID {
+				s.Pending[i].Released = true
+			}
+		}
+	case Notification:
+		// permission_prompt only confirms the native dialog is up; idle_prompt is
+		// unreliable (spike F7). Neither changes state.
+	case Stop:
+		s.Pending = nil
+		s.LastMessage = e.Text
+		s.Activity = ""
+		if LooksLikeQuestion(e.Text) {
+			s.AskingHeuristic = true
+			s = setState(s, Asking, e.At)
+		} else {
+			s.AskingHeuristic = false
+			s = setState(s, Done, e.At)
+		}
+	case StopFailure:
+		s.Pending = nil
+		s.Activity = "turn failed"
+		s = setState(s, Stalled, e.At)
+	case Interrupted:
+		s.Pending = nil
+		s.Activity = "interrupted"
+		if s.State != Ended && s.State != Idle {
+			s = setState(s, Done, e.At)
+		}
+	case SessionEnd:
+		s.Pending = nil
+		s = setState(s, Ended, e.At)
+	case Ack:
+		if (s.State == Done || s.State == Asking) && len(s.Pending) == 0 {
+			s = setState(s, Idle, e.At)
+		}
+	case Tick:
+		if s.State == Working && len(s.Pending) == 0 && cfg.StallAfter > 0 &&
+			e.At.Sub(s.LastEventAt) >= cfg.StallAfter {
+			s.Activity = "no progress for " + cfg.StallAfter.String()
+			s = setState(s, Stalled, e.At)
+		}
+	}
+	return s
+}
+
+// settle derives the state from what is pending, after a request opens or closes.
+func settle(s Session, at time.Time) Session {
+	if len(s.Pending) == 0 {
+		// Only states that were waiting on a request resume; a late close after
+		// Stop must not wake a finished session.
+		if s.State == Blocked || s.State == Stalled || s.State == Asking && !s.AskingHeuristic {
+			return setState(s, Working, at)
+		}
+		return s
+	}
+	for _, p := range s.Pending {
+		if !p.IsQuestion() {
+			return setState(s, Blocked, at)
+		}
+	}
+	s.AskingHeuristic = false
+	return setState(s, Asking, at)
+}
+
+func setState(s Session, st State, at time.Time) Session {
+	if s.State != st {
+		s.State = st
+		s.Since = at
+	}
+	return s
+}
+
+func dropID(ps []Pending, id string) []Pending {
+	out := ps[:0]
+	for _, p := range ps {
+		if p.ID != id {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// dropRan clears the request for a tool call that has now run: the one with
+// the same input if there is one, else the oldest for the same tool.
+func dropRan(ps []Pending, tool, key string) []Pending {
+	at := -1
+	for i, p := range ps {
+		if key != "" && p.Key == key {
+			at = i
+			break
+		}
+		if at < 0 && p.Tool == tool {
+			at = i
+		}
+	}
+	if at < 0 {
+		return ps
+	}
+	return append(ps[:at:at], ps[at+1:]...)
+}
+
+// LooksLikeQuestion is the Stop → Asking heuristic: the last non-empty line
+// ends with "?" once markdown emphasis is stripped (spike S5).
+func LooksLikeQuestion(text string) bool {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := strings.TrimRight(strings.TrimSpace(lines[i]), "*_` ")
+		if l == "" {
+			continue
+		}
+		return strings.HasSuffix(l, "?")
+	}
+	return false
+}

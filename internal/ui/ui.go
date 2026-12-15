@@ -405,11 +405,16 @@ const (
 	fPrompt
 	fName
 	fModel
+	fMode
 )
 
+// modes are Claude's --permission-mode values.
+var modes = []string{"default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"}
+
 func newForm(dir string) *form {
-	labels := []string{"Folder", "Prompt", "Name  ", "Model "}
-	hints := []string{"", "what should Claude do? (optional)", "optional; from the prompt otherwise", "optional, e.g. sonnet, haiku"}
+	labels := []string{"Folder", "Prompt", "Name  ", "Model ", "Mode  "}
+	hints := []string{"", "what should Claude do? (optional)", "optional; from the prompt otherwise", "optional, e.g. sonnet, haiku",
+		"optional: default (asks first), acceptEdits, plan, auto"}
 	f := &form{}
 	for i, l := range labels {
 		t := textinput.New()
@@ -450,9 +455,15 @@ func (m model) updateForm(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus(err.Error(), true)
 			return m, nil
 		}
+		mode, err := parseMode(f.inputs[fMode].Value())
+		if err != nil {
+			m.setStatus(err.Error(), true)
+			return m, nil
+		}
 		req := proto.SpawnReq{
 			Cwd: dir, Prompt: strings.TrimSpace(f.inputs[fPrompt].Value()),
 			Name: strings.TrimSpace(f.inputs[fName].Value()), Model: strings.TrimSpace(f.inputs[fModel].Value()),
+			PermissionMode: mode,
 		}
 		m.form = nil
 		m.setStatus("starting…", false)
@@ -461,6 +472,20 @@ func (m model) updateForm(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	f.inputs[f.focus], cmd = f.inputs[f.focus].Update(k)
 	return m, cmd
+}
+
+// parseMode accepts a permission mode in any case; empty means Claude's own default.
+func parseMode(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", nil
+	}
+	for _, m := range modes {
+		if strings.EqualFold(s, m) {
+			return m, nil
+		}
+	}
+	return "", fmt.Errorf("unknown mode %q: use one of %s", s, strings.Join(modes, ", "))
 }
 
 // expandDir turns ~ and relative paths into an absolute folder that exists.

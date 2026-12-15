@@ -97,3 +97,31 @@ func TestKillServer(t *testing.T) {
 		t.Fatal("a server that survives is an error")
 	}
 }
+
+func TestSessionWindows(t *testing.T) {
+	r := &rec{out: map[string]string{"list-windows": "0\t@0\torchestra\t/h\t\t/bin/orchestra ui\n" +
+		"1\t@1\tapi\t/w/api\t\t/bin/claude --session-id abc --settings /s.json -- \"fix \\\"it\\\" now; rm x\"\n" +
+		"2\t@5\tdocs\t/w/docs\tdef\t/bin/claude --resume def --settings '/my dir/s.json'\n"}}
+	ws, err := Driver{r}.SessionWindows()
+	if err != nil || len(ws) != 2 {
+		t.Fatalf("%v %+v", err, ws)
+	}
+	if w := ws[0]; w.ID != "@1" || w.Name != "api" || w.Cwd != "/w/api" || w.Tag != "" ||
+		!slices.Equal(w.Command, []string{"/bin/claude", "--session-id", "abc", "--settings", "/s.json", "--", `fix "it" now; rm x`}) {
+		t.Fatalf("api = %+v", w)
+	}
+	if w := ws[1]; w.Tag != "def" || !slices.Equal(w.Command, []string{"/bin/claude", "--resume", "def", "--settings", "/my dir/s.json"}) {
+		t.Fatalf("docs = %+v", w)
+	}
+}
+
+func TestRespawnUI(t *testing.T) {
+	r := &rec{}
+	if err := (Driver{r}).RespawnUI([]string{"/bin/orchestra", "ui"}, map[string]string{"A": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"respawn-pane", "-k", "-t", "=orchestra:0.0", "-e", "A=1", "/bin/orchestra", "ui"}
+	if !slices.Equal(r.calls[len(r.calls)-1], want) {
+		t.Fatalf("args = %q", r.calls[len(r.calls)-1])
+	}
+}

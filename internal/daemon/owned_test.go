@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"orchestra/internal/proto"
+	"orchestra/internal/tmux"
 )
 
 type fakeTmux struct {
@@ -24,10 +25,14 @@ type fakeTmux struct {
 	uiCalls  int
 	killed   bool
 	next     int
+	names    map[string]string
+	cwds     map[string]string
+	tags     map[string]string
 }
 
 func newFakeTmux() *fakeTmux {
-	return &fakeTmux{windows: map[string]bool{}, screens: map[string]string{}, argv: map[string][]string{}, env: map[string]map[string]string{}}
+	return &fakeTmux{windows: map[string]bool{}, screens: map[string]string{}, argv: map[string][]string{}, env: map[string]map[string]string{},
+		names: map[string]string{}, cwds: map[string]string{}, tags: map[string]string{}}
 }
 
 func (f *fakeTmux) EnsureUI([]string, map[string]string) error {
@@ -45,6 +50,8 @@ func (f *fakeTmux) NewWindow(name, cwd string, env map[string]string, argv []str
 	f.windows[id] = true
 	f.argv[id] = argv
 	f.env[id] = env
+	f.names[id] = name
+	f.cwds[id] = cwd
 	return id, nil
 }
 
@@ -69,6 +76,25 @@ func (f *fakeTmux) Windows() (map[string]bool, error) {
 		out[k] = v
 	}
 	return out, nil
+}
+
+func (f *fakeTmux) SessionWindows() ([]tmux.Window, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []tmux.Window
+	for id, alive := range f.windows {
+		if alive {
+			out = append(out, tmux.Window{ID: id, Name: f.names[id], Cwd: f.cwds[id], Tag: f.tags[id], Command: f.argv[id]})
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeTmux) Tag(win, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tags[win] = id
+	return nil
 }
 
 func (f *fakeTmux) KillServer() error {

@@ -84,6 +84,9 @@ func (s *Server) Spawn(req proto.SpawnReq) (string, error) {
 		sess.Window = win
 		s.sessions[id] = sess
 	}
+	if err == nil {
+		_ = s.cfg.Tmux.Tag(win, id) // lets a restarted daemon find this session (recover)
+	}
 	s.mu.Unlock()
 	s.broadcast()
 	if err != nil {

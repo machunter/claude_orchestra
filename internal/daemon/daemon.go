@@ -21,6 +21,7 @@ import (
 	"orchestra/internal/proto"
 	"orchestra/internal/risk"
 	"orchestra/internal/state"
+	"orchestra/internal/tmux"
 	"orchestra/internal/transcript"
 )
 
@@ -45,6 +46,7 @@ type Config struct {
 	QuietAfter   time.Duration     // Working and silent this long: check the pane for an interrupt (F10)
 	ClosedFile   string            // where Shutdown lists the sessions it closed; empty disables restore
 	AuditLog     string            // every approve, deny and override, appended as JSON lines; empty disables
+	StateFile    string            // owned sessions, saved on exit and recovered on start; empty disables
 }
 
 // Tmux is what the daemon needs from the tmux driver.
@@ -55,6 +57,8 @@ type Tmux interface {
 	Capture(win string) (string, error)
 	Windows() (map[string]bool, error)
 	KillServer() error
+	SessionWindows() ([]tmux.Window, error)
+	Tag(win, id string) error
 }
 
 // Shutdown closes orchestra's tmux server, and with it the TUI and every owned
@@ -64,6 +68,9 @@ type Tmux interface {
 // socket close and fall back to Claude's own prompt.
 func (s *Server) Shutdown() {
 	s.saveClosed()
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
 	if s.cfg.Tmux != nil {
 		_ = s.cfg.Tmux.KillServer()
 	}
@@ -119,6 +126,7 @@ type Server struct {
 	ctx      context.Context
 	stop     context.CancelFunc
 	closed   []proto.Closed // closed by the last shutdown, not yet restored
+	closing  bool           // Shutdown closed tmux: no sessions to save
 }
 
 // waiter is a held PermissionRequest hook.
@@ -170,6 +178,19 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	ctx, s.stop = context.WithCancel(ctx)
 	defer s.stop()
 	s.ctx = ctx
+	if n := s.recover(); n > 0 {
+		s.logf("recovered %d session(s) from tmux", n)
+		s.mu.Lock()
+		paths := map[string]string{}
+		for id, sess := range s.sessions {
+			paths[id] = sess.TranscriptPath
+		}
+		s.mu.Unlock()
+		for id, p := range paths {
+			s.startTail(id, p)
+		}
+	}
+	defer s.saveState() // runs after the accept loop ends: an upgrade's SIGTERM, or Shutdown
 	if s.cfg.EventLog != "" {
 		f, err := os.OpenFile(s.cfg.EventLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
@@ -682,4 +703,9 @@ func (s *Server) broadcast() {
 		default:
 		}
 	}
+}
+
+// logf writes a line to the daemon's stderr (daemon.log when started in the background).
+func (s *Server) logf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "orchestra daemon: "+format+"\n", args...)
 }

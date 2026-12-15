@@ -202,3 +202,19 @@ func TestApprovalKeysIgnoreQuestions(t *testing.T) {
 		t.Fatal("a answered a question")
 	}
 }
+
+func TestFormSendsPermissionMode(t *testing.T) {
+	sock, got := fakeDaemon(t, proto.Result{OK: true, ID: "new"})
+	m, _ := keys(approvalModel(t, sock, nil), runes("n"))
+	m.form.inputs[fFolder].SetValue(t.TempDir())
+	m.form.inputs[fMode].SetValue("bogus")
+	if m2, cmd := keys(m, tea.KeyMsg{Type: tea.KeyCtrlS}); cmd != nil || !strings.Contains(m2.status, "unknown mode") || m2.form == nil {
+		t.Fatalf("bad mode: status %q", m2.status)
+	}
+	m.form.inputs[fMode].SetValue("acceptedits")
+	m, cmd := keys(m, tea.KeyMsg{Type: tea.KeyCtrlS})
+	run(t, m, cmd)
+	if msg := <-got; msg.Spawn == nil || msg.Spawn.PermissionMode != "acceptEdits" {
+		t.Fatalf("sent %+v", msg)
+	}
+}

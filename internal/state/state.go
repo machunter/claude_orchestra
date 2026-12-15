@@ -26,6 +26,16 @@ const (
 
 var names = [...]string{"starting", "working", "blocked", "asking", "done", "stalled", "idle", "ended"}
 
+// Parse returns the state named name (as String gives it); unknown names are Idle.
+func Parse(name string) State {
+	for i, n := range names {
+		if n == name {
+			return State(i)
+		}
+	}
+	return Idle
+}
+
 func (s State) String() string {
 	if int(s) < len(names) {
 		return names[s]
@@ -76,6 +86,10 @@ const (
 
 // TrustTool is the Pending.Tool of the folder trust dialog.
 const TrustTool = "TrustFolder"
+
+// ScreenTool is the Pending.Tool of a permission prompt found on screen when
+// the daemon restarted: its hook is gone, so it is answered in the session.
+const ScreenTool = "ScreenPrompt"
 
 // RecentMax is how many finished tool calls Session.Recent keeps.
 const RecentMax = 5
@@ -187,6 +201,7 @@ func Apply(s Session, e Event, cfg Config) Session {
 		// The tool ran, so its request was granted, possibly on screen. Answering
 		// "Yes" on screen does not kill the shim (live test), so clear it here.
 		s.Pending = dropRan(s.Pending, e.Tool, e.Key)
+		s.Pending = dropTool(s.Pending, ScreenTool) // a tool ran, so that prompt was answered
 		s = settle(s, e.At)
 	case PermissionRequest:
 		if e.Pending != nil {

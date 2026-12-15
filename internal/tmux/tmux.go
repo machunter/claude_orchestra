@@ -133,6 +133,97 @@ func (d Driver) Windows() (map[string]bool, error) {
 	return ws, nil
 }
 
+// Window is one session window as tmux sees it.
+type Window struct {
+	ID      string   // @N
+	Name    string   // the session name (orchestra turns automatic renaming off)
+	Cwd     string   // the folder it started in
+	Tag     string   // @orchestra_id, set at spawn by orchestra; empty on older windows
+	Command []string // the argv it started with
+}
+
+// SessionWindows lists every window except the TUI's (window 0).
+func (d Driver) SessionWindows() ([]Window, error) {
+	out, err := d.R.Run("list-windows", "-t", "="+Session, "-F",
+		"#{window_index}\t#{window_id}\t#{window_name}\t#{pane_start_path}\t#{@orchestra_id}\t#{pane_start_command}")
+	if err != nil {
+		if !d.HasSession() {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var ws []Window
+	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		f := strings.SplitN(line, "\t", 6)
+		if len(f) < 6 || f[0] == "0" {
+			continue
+		}
+		ws = append(ws, Window{ID: f[1], Name: f[2], Cwd: f[3], Tag: f[4], Command: SplitCommand(f[5])})
+	}
+	return ws, nil
+}
+
+// Tag records orchestra's session id on a window, so a restarted daemon finds it.
+func (d Driver) Tag(win, id string) error {
+	_, err := d.R.Run("set-option", "-w", "-t", win, "@orchestra_id", id)
+	return err
+}
+
+// RespawnUI restarts window 0 with argv, killing whatever runs there (the old TUI).
+func (d Driver) RespawnUI(argv []string, env map[string]string) error {
+	if !d.HasSession() {
+		return d.Start(argv, env)
+	}
+	args := []string{"respawn-pane", "-k", "-t", "=" + Session + ":0.0"}
+	args = append(args, envArgs(env)...)
+	args = append(args, argv...)
+	_, err := d.R.Run(args...)
+	return err
+}
+
+// SplitCommand undoes tmux's quoting of #{pane_start_command}: words separated
+// by spaces, "double quoted" with backslash escapes, or 'single quoted'.
+func SplitCommand(s string) []string {
+	var out []string
+	var cur strings.Builder
+	in := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == ' ':
+			if in {
+				out = append(out, cur.String())
+				cur.Reset()
+				in = false
+			}
+		case c == '"':
+			in = true
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' && i+1 < len(s) {
+					i++
+				}
+				cur.WriteByte(s[i])
+			}
+		case c == '\'':
+			in = true
+			for i++; i < len(s) && s[i] != '\''; i++ {
+				cur.WriteByte(s[i])
+			}
+		case c == '\\' && i+1 < len(s):
+			in = true
+			i++
+			cur.WriteByte(s[i])
+		default:
+			in = true
+			cur.WriteByte(c)
+		}
+	}
+	if in {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
 func envArgs(env map[string]string) []string {
 	keys := make([]string, 0, len(env))
 	for k := range env {

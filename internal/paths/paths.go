@@ -36,6 +36,9 @@ func DaemonLog() string { return filepath.Join(Home(), "daemon.log") }
 // AuditLog records every approve, deny and override made in orchestra.
 func AuditLog() string { return filepath.Join(Home(), "audit.jsonl") }
 
+// State holds the daemon's sessions across a restart (orchestra upgrade).
+func State() string { return filepath.Join(Home(), "sessions.json") }
+
 // Closed lists the sessions the last shutdown closed, for restore.
 func Closed() string { return filepath.Join(Home(), "closed.json") }
 

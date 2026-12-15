@@ -120,6 +120,15 @@ allow = ["git push*"]   # sandbox repos: push without attaching
 - **Nothing is lost.** Before closing, the daemon saves the open owned sessions (name, goal, folder, model, mode, transcript) to `closed.json`. The next list shows a banner: `↺ 3 closed at last shutdown: api-auth, docs, … ctrl-r restore · ctrl-x forget`. `orchestra restore [--forget]` does the same from the CLI. The CLI shutdown also prints each `claude --resume <id>`.
 - Restore uses `claude --resume <id>`, keeping the id. A session with no transcript never got a prompt and cannot be resumed, so it starts fresh with the same name and settings. A session that fails to restore (its folder is gone, for example) stays on the list. An unrestored list survives later shutdowns, which add to it.
 
+## Upgrading without losing sessions
+
+`orchestra upgrade` (after `go build -o orchestra ./cmd/orchestra`) switches to the new binary while every Claude session keeps running:
+1. It stops the running daemon (SIGTERM; the daemon is found by who owns the socket and checked to be an orchestra daemon) and waits for the process to exit. On exit the daemon saves its sessions to `sessions.json`.
+2. It starts the new daemon. That daemon rebuilds sessions from orchestra's tmux windows (`@orchestra_id`, or the `claude --session-id/--resume` command a window started with), merging in `sessions.json` when present. So it also works from a daemon that saved nothing.
+3. It restarts the list in window 0 and prints which sessions are still running.
+
+A request held during the swap falls back to Claude's own prompt and shows as "waiting in session", like after `approval_timeout` (D5). With no saved state, a session showing Claude's permission prompt on screen comes back 🔴 "permission prompt in the session". Without that, the session would look idle while it waits for you.
+
 ## Awareness features
 
 - **Goal line** per session (from the first prompt, editable).
@@ -147,4 +156,5 @@ Feasible over tmux + ssh:
 
 - **D5 Approval timeout**: a Blocked request with no answer within `approval_timeout` (default 10 min, configurable) falls back to Claude's native prompt in the session. It is never auto-approved or auto-denied. The row stays 🔴 with the label "waiting in session", so attaching is the way to answer it.
 - **D7 Shutdown is reversible**: shutdown saves open owned sessions and the next start offers to restore them. A shutdown should never cost you a session's context.
+- **D8 Upgrades keep sessions**: shipping a new orchestra must never cost a running session. The daemon's memory is rebuilt from tmux, and only held approvals are handed back to Claude's prompt.
 - **D6 Auto-acknowledge**: attaching to a Done session marks it seen (Done → Idle) when you detach.

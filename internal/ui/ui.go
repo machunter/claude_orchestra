@@ -128,6 +128,9 @@ type model struct {
 	form      *form
 	attached  string   // session shown with select-window; acked on return if Done (D6)
 	confirm   *confirm // asking "shut down?"
+	ask       *ask     // deny reason or override confirmation
+	// pendingLabel is the status shown once the in-flight decision succeeds.
+	pendingLabel string
 }
 
 // confirm is the shutdown question. With busy sessions a stray y must not
@@ -203,6 +206,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.confirm != nil {
 			return m.updateConfirm(msg)
 		}
+		if m.ask != nil {
+			return m.updateAsk(msg)
+		}
 		return m.handleKey(msg)
 	}
 	return m, nil
@@ -219,6 +225,7 @@ func (m model) ackIfDone(id string) tea.Cmd {
 
 func (m model) handleResult(r resultMsg) (tea.Model, tea.Cmd) {
 	if r.err != nil {
+		m.pendingLabel = ""
 		m.setStatus(r.action+": "+r.err.Error(), true)
 		return m, nil
 	}
@@ -241,6 +248,8 @@ func (m model) handleResult(r resultMsg) (tea.Model, tea.Cmd) {
 		m.setStatus("", false)
 	case "shutdown":
 		return m, tea.Quit
+	case "decide":
+		return m.afterDecide(r.id), nil
 	case "restore":
 		m.setStatus(fmt.Sprintf("restored %d session(s)", r.res.Count), false)
 	case "forget":
@@ -291,6 +300,9 @@ func withoutTMUX(env []string) []string {
 }
 
 func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if next, cmd, ok := m.approvalKey(k.String()); ok {
+		return next, cmd
+	}
 	list := m.sessions()
 	i := m.index()
 	switch k.String() {
@@ -645,6 +657,25 @@ func (m model) detailView(w int) string {
 			where = "now in the session's own prompt"
 		}
 		line("   ↳ " + p.Summary + stDim.Render("  ("+where+", "+ago(m.now.Sub(p.Since))+")"))
+		if p.Risky && !p.Released {
+			line("     " + stUrgent.Render("⚠ RISKY") + " " + p.Why)
+		}
+		if p.Detail != "" && p.Detail != strings.TrimPrefix(p.Summary, p.Tool+": ") {
+			dl := strings.Split(strings.TrimRight(p.Detail, "\n"), "\n")
+			if len(dl) > 3 {
+				dl = append(dl[:3], fmt.Sprintf("… %d more lines (⏎ to see all)", len(dl)-3))
+			}
+			for i, l := range dl {
+				pre := "     " + stDim.Render("$ ")
+				if p.Tool != "Bash" {
+					pre = "     " + stDim.Render("→ ")
+				}
+				if i > 0 {
+					pre = "       "
+				}
+				line(pre + l)
+			}
+		}
 		for _, q := range p.Questions {
 			opts := make([]string, len(q.Options))
 			for i, o := range q.Options {
@@ -699,7 +730,10 @@ func (m model) footer(w int) string {
 		}
 		return ansi.Truncate(q+" y/n", w, "…")
 	}
-	keys := []string{"⏎ attach", "F12 back", "tab next", "j/k move", "m seen", "n new", "q detach", "Q shut down"}
+	if m.ask != nil {
+		return m.askView(w)
+	}
+	keys := m.keyHints()
 	for i, k := range keys {
 		sp := strings.IndexByte(k, ' ')
 		keys[i] = stKey.Render(k[:sp]) + k[sp:]

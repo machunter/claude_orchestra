@@ -168,7 +168,7 @@ All five are small. S1–S3 decide whether the approval design holds as written.
 1. ~~Spikes S1–S5.~~ Done.
 2. ~~**Shim + daemon + state machine + minimal transcript tailer (interrupt detection, F4), with event logging only.**~~ Done and verified on live sessions; `orchestra list [--watch]` shows state. Not yet built: approvals from clients, and SQLite (state is in memory, plus the `events.jsonl` log).
 3. ~~**tmux spawn (with trust-dialog detection), attach and F12 back, plus the TUI list and detail pane.** Add the quiet-pane check for early interrupts (F10).~~ Done and verified live. Running `orchestra` starts the daemon and the tmux server (with its own `tmux.conf`) and attaches; `orchestra new` spawns from the shell. TUI keys so far: `⏎ tab j/k g/G m n q`. Returning from a window acks a Done session (D6, via focus events). A window that closes marks its session Ended. Not yet built: replying to the trust dialog from the list (step 5), and the `/` filter.
-4. **Approvals and the risk classifier,** plus the audit log.
+4. ~~**Approvals and the risk classifier,** plus the audit log.~~ Done and verified live (F14–F17). `internal/risk` classifies Bash (its own lexer: quotes, `$(…)`, backticks, heredocs, `sh -c`, pipes) and file tools. `decide{session,request,behavior,scope,message,override}` is the client message. The daemon enforces D3, and decisions go to `audit.jsonl` (SQLite still to come). Not yet built: `[risk]` config (`extra_risky`, persistent overrides and their 🔓 marker); the defaults are in code.
 5. **Reply (send-keys; bracketed paste for multi-line), picker digits, interrupt, kill; notifications; status badge.**
 6. **Full tailer: cost, context %, digest.**
 

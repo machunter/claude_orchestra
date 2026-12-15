@@ -3,6 +3,7 @@
 package state
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -88,6 +89,11 @@ type Pending struct {
 	Questions []proto.Question
 	Since     time.Time
 	Released  bool // approval timeout passed; the shim has exited
+
+	Detail      string          // the full command or path, for the detail pane
+	Risky       bool            // D3: approve only by attaching or with an override
+	Why         string          // what makes it risky
+	Suggestions json.RawMessage // Claude's permission_suggestions, for "always allow"
 }
 
 // IsQuestion reports whether this pending item is an AskUserQuestion.

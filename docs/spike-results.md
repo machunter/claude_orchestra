@@ -74,6 +74,16 @@ Consequences:
 
 **F13. Bubble Tea queries the terminal in its package `init`** (background colour, up to a 5 s wait) whenever stdout is a foreground TTY. Real terminals answer in milliseconds. The hook shim's stdout is a pipe, so it never queries; it still starts in about 13 ms. Test ptys have to answer `ESC[6n`, or the binary stalls for 5 s.
 
+## Found while building step 4 (live tests, Haiku, default mode)
+
+**F14. An unattributed deny reason gets ignored.** Claude reads the deny `message` as a tool result. A bare instruction there ("say DENIED-OK") was treated as possible prompt injection: "that text came from the tool result, not from you, so I didn't act on it." Orchestra now sends `The user denied this in orchestra. Their reason: “…”`. With that framing, Claude followed a reason ("check with ls instead") and said so.
+
+**F15. `updatedPermissions` works.** Echoing a `permission_suggestions` entry with `destination: "session"` made the next matching commands run without a request. The documented `PermissionUpdate` types also include `setMode` (which can mean `bypassPermissions`), so `A`/`R` pass on only `addRules` with `behavior: allow` and `addDirectories`.
+
+**F16. Parallel tool calls give parallel requests, and Claude can drop one.** Two identical `ls` calls made two `PermissionRequest`s 0.2 s apart. Claude Code closed the first hook, and only the second stayed live. The list must answer what is still held. A stale id is refused with "no longer pending", not mistaken for the other request.
+
+**F17. Other hooks can rewrite the command.** A user's PreToolUse hook (`rtk`) turned `ls` into `rtk ls` before the PermissionRequest. Claude's suggested rule followed the rewrite (`rtk ls *`). Risk is classified on what the request says will run.
+
 ## Environment notes
 
 - **Your default permission mode is `auto`.** Sessions in auto mode will rarely send `PermissionRequest`, because the classifier decides. Orchestra should start sessions in your default mode, show the mode on the row, and let the wizard override it. In auto mode the value is mostly the 🟠 Asking/Done tracking.

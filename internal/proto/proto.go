@@ -17,6 +17,7 @@ const (
 	TypeShutdown  = "shutdown"  // close the tmux server and stop the daemon; replies Result first
 	TypeRestore   = "restore"   // resume the sessions the last shutdown closed; replies Result
 	TypeForget    = "forget"    // drop the sessions the last shutdown closed; replies Result
+	TypeDecide    = "decide"    // approve or deny a held request; replies Result
 )
 
 // Msg is the first line every connection sends.
@@ -27,6 +28,27 @@ type Msg struct {
 	Payload     json.RawMessage `json:"payload,omitempty"`      // hook stdin, verbatim
 	ID          string          `json:"id,omitempty"`           // session, for attach/ack
 	Spawn       *SpawnReq       `json:"spawn,omitempty"`
+	Decide      *Decision       `json:"decide,omitempty"`
+}
+
+// Behaviors and scopes of a Decision.
+const (
+	Allow = "allow"
+	Deny  = "deny"
+
+	ScopeOnce    = "once"    // a: this call only
+	ScopeSession = "session" // A: allow rule for the rest of the session
+	ScopeRepo    = "repo"    // R: allow rule in the repo's .claude/settings.local.json
+)
+
+// Decision answers one held permission request from the list.
+type Decision struct {
+	Session  string `json:"session"`
+	Request  string `json:"request"`
+	Behavior string `json:"behavior"`           // allow | deny
+	Scope    string `json:"scope,omitempty"`    // allow only; default once
+	Message  string `json:"message,omitempty"`  // deny: the reason Claude reads
+	Override bool   `json:"override,omitempty"` // allow a risky request without attaching (typed yes)
 }
 
 // SpawnReq asks the daemon to start a Claude session in its tmux server.
@@ -69,26 +91,28 @@ const (
 
 // HookReply answers a PermissionRequest hook.
 type HookReply struct {
-	Decision string `json:"decision"`
-	Message  string `json:"message,omitempty"`
+	Decision    string          `json:"decision"`
+	Message     string          `json:"message,omitempty"`
+	Permissions json.RawMessage `json:"permissions,omitempty"` // allow: Claude's updatedPermissions
 }
 
 // HookPayload holds the fields orchestra reads from Claude's hook input.
 type HookPayload struct {
-	SessionID            string          `json:"session_id"`
-	TranscriptPath       string          `json:"transcript_path"`
-	Cwd                  string          `json:"cwd"`
-	PermissionMode       string          `json:"permission_mode"`
-	Model                string          `json:"model"`
-	ToolName             string          `json:"tool_name"`
-	ToolInput            json.RawMessage `json:"tool_input"`
-	Prompt               string          `json:"prompt"`
-	NotificationType     string          `json:"notification_type"`
-	Message              string          `json:"message"`
-	LastAssistantMessage string          `json:"last_assistant_message"`
-	Source               string          `json:"source"`
-	Reason               string          `json:"reason"`
-	ContextWindow        struct {
+	SessionID             string          `json:"session_id"`
+	TranscriptPath        string          `json:"transcript_path"`
+	PermissionSuggestions json.RawMessage `json:"permission_suggestions"`
+	Cwd                   string          `json:"cwd"`
+	PermissionMode        string          `json:"permission_mode"`
+	Model                 string          `json:"model"`
+	ToolName              string          `json:"tool_name"`
+	ToolInput             json.RawMessage `json:"tool_input"`
+	Prompt                string          `json:"prompt"`
+	NotificationType      string          `json:"notification_type"`
+	Message               string          `json:"message"`
+	LastAssistantMessage  string          `json:"last_assistant_message"`
+	Source                string          `json:"source"`
+	Reason                string          `json:"reason"`
+	ContextWindow         struct {
 		Size int `json:"context_window_size"`
 	} `json:"context_window"`
 }
@@ -108,6 +132,10 @@ type PendingView struct {
 	Questions []Question `json:"questions,omitempty"`
 	Since     time.Time  `json:"since"`
 	Released  bool       `json:"released"` // timed out: waiting in the session's own prompt
+	Detail    string     `json:"detail,omitempty"`
+	Risky     bool       `json:"risky,omitempty"`
+	Why       string     `json:"why,omitempty"`
+	CanAlways bool       `json:"can_always,omitempty"` // Claude offered a rule, so A and R work
 }
 
 // SessionView is what clients see of a session.

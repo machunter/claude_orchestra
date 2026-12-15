@@ -62,6 +62,14 @@ Three tiers. Claude Code's own allow rules still apply first: anything it allows
 | **Risky** | `rm -r`, `git push` (esp. `--force`), `reset --hard`, `clean -f`, writes outside cwd, `.env`/secrets/keys, `sudo`, package publish, migrations/DB writes, `curl`/`wget` with POST or piped to sh, `docker system prune`, deleting branches | `a` disabled. `⏎` attaches with the request in view; approve there. `d` deny always available from the list. |
 | **Override** | user-defined | `!` then type `yes` to approve a risky action without attaching (one-off). Persistent overrides live in config (per repo + pattern), shown with a 🔓 marker on the row. |
 
+Built so far (step 4):
+- The detail pane shows the full command or path under the request. Risky requests show `⚠ RISKY <why>`. The footer lists only the keys that work for the selected request: `A`/`R` appear only when Claude offered a rule.
+- `A`/`R` use the rule Claude itself suggested (`permission_suggestions`), written to the session or to the repo's `.claude/settings.local.json`. They never carry over mode changes. If Claude offered no rule, the list says so and suggests `a`.
+- `d` asks for an optional reason in the footer. Claude receives it as `The user denied this in orchestra. Their reason: “…”` (F14).
+- `!` on a risky request asks you to type `yes`, and approves that one call only.
+- After a decision, if that session has nothing else held, the selection moves to the next session that needs you.
+- A request past `approval_timeout` can't be answered from the list. Keys explain "waiting in the session: ⏎ to answer it there".
+
 Adopted sessions: risky requests are passed through to Claude's native prompt in its own terminal, and orchestra shows "approve in its terminal".
 
 Config sketch (`~/.config/orchestra/config.toml`):

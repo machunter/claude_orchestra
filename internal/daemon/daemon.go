@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"orchestra/internal/proto"
+	"orchestra/internal/risk"
 	"orchestra/internal/state"
 	"orchestra/internal/transcript"
 )
@@ -43,6 +44,7 @@ type Config struct {
 	TrustAfter   time.Duration     // no hook this long after spawn: look for the trust dialog (F5)
 	QuietAfter   time.Duration     // Working and silent this long: check the pane for an interrupt (F10)
 	ClosedFile   string            // where Shutdown lists the sessions it closed; empty disables restore
+	AuditLog     string            // every approve, deny and override, appended as JSON lines; empty disables
 }
 
 // Tmux is what the daemon needs from the tmux driver.
@@ -325,7 +327,7 @@ func (s *Server) handle(conn net.Conn) {
 		_ = json.NewEncoder(conn).Encode(proto.Result{OK: true})
 		conn.Close()
 		s.Shutdown()
-	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck, proto.TypeRestore, proto.TypeForget:
+	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck, proto.TypeRestore, proto.TypeForget, proto.TypeDecide:
 		defer conn.Close()
 		var res proto.Result
 		var err error
@@ -344,6 +346,12 @@ func (s *Server) handle(conn net.Conn) {
 			res.Count, err = s.Restore()
 		case proto.TypeForget:
 			err = s.Forget()
+		case proto.TypeDecide:
+			if msg.Decide == nil {
+				err = errors.New("decide: missing decision")
+				break
+			}
+			err = s.Answer(*msg.Decide)
 		}
 		res.OK = err == nil
 		if err != nil {
@@ -486,9 +494,19 @@ func (s *Server) holdPermission(conn net.Conn, r *bufio.Reader, id string, p pro
 		s.mu.Unlock()
 	}()
 
-	pend := &state.Pending{ID: reqID, Tool: p.ToolName, Key: key, Summary: state.Summarize(p.ToolName, p.ToolInput), Since: now}
+	pend := &state.Pending{ID: reqID, Tool: p.ToolName, Key: key, Summary: state.Summarize(p.ToolName, p.ToolInput), Since: now,
+		Detail: detail(p.ToolName, p.ToolInput), Suggestions: p.PermissionSuggestions}
 	if p.ToolName == "AskUserQuestion" {
 		pend.Questions = state.ParseQuestions(p.ToolInput)
+	} else {
+		cwd := p.Cwd
+		s.mu.Lock()
+		if sc := s.sessions[id].Cwd; sc != "" {
+			cwd = sc // the session's folder, not wherever its shell has cd'd to
+		}
+		s.mu.Unlock()
+		v := risk.Classify(p.ToolName, p.ToolInput, cwd)
+		pend.Risky, pend.Why = v.Risky, v.Why
 	}
 	s.apply(id, state.Event{Kind: state.PermissionRequest, At: now, Tool: p.ToolName, Pending: pend})
 
@@ -613,6 +631,7 @@ func (s *Server) Snapshot() proto.Snapshot {
 		for _, p := range sess.Pending {
 			v.Pending = append(v.Pending, proto.PendingView{
 				ID: p.ID, Tool: p.Tool, Summary: p.Summary, Questions: p.Questions, Since: p.Since, Released: p.Released,
+				Detail: p.Detail, Risky: p.Risky, Why: p.Why, CanAlways: len(alwaysRules(p.Suggestions, proto.ScopeSession)) > 0,
 			})
 		}
 		snap.Sessions = append(snap.Sessions, v)

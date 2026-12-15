@@ -1,0 +1,197 @@
+package ui
+
+import (
+	"strings"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+
+	"orchestra/internal/proto"
+)
+
+// ask is a one-line prompt in the footer for a decision: a deny reason, or
+// the typed "yes" a risky override needs.
+type ask struct {
+	kind    string // askDeny | askOverride
+	session string
+	request string
+	summary string
+	input   textinput.Model
+}
+
+const (
+	askDeny     = "deny"
+	askOverride = "override"
+)
+
+// actionable is the selected session's oldest request the list can answer:
+// a permission request still held (not a question, not timed out).
+func (m model) actionable() (proto.SessionView, proto.PendingView, bool) {
+	s, ok := m.selected()
+	if !ok {
+		return s, proto.PendingView{}, false
+	}
+	for _, p := range s.Pending {
+		if !p.IsQuestion() && !p.Released {
+			return s, p, true
+		}
+	}
+	return s, proto.PendingView{}, false
+}
+
+// releasedOnly reports a selected session whose requests all timed out (D5).
+func (m model) releasedOnly() bool {
+	s, ok := m.selected()
+	if !ok || len(s.Pending) == 0 {
+		return false
+	}
+	for _, p := range s.Pending {
+		if !p.Released && !p.IsQuestion() {
+			return false
+		}
+	}
+	for _, p := range s.Pending {
+		if p.Released {
+			return true
+		}
+	}
+	return false
+}
+
+// approvalKey handles a/A/R/d/!; handled is false for any other key.
+func (m model) approvalKey(key string) (model, tea.Cmd, bool) {
+	switch key {
+	case "a", "A", "R", "d", "!":
+	default:
+		return m, nil, false
+	}
+	s, p, ok := m.actionable()
+	if !ok {
+		if m.releasedOnly() {
+			m.setStatus("it is waiting in the session now: ⏎ to answer it there", true)
+		}
+		return m, nil, true
+	}
+	switch key {
+	case "a", "A", "R":
+		if p.Risky {
+			m.setStatus("risky ("+p.Why+"): ⏎ attach to approve, or ! to override", true)
+			return m, nil, true
+		}
+		scope := map[string]string{"a": proto.ScopeOnce, "A": proto.ScopeSession, "R": proto.ScopeRepo}[key]
+		if scope != proto.ScopeOnce && !p.CanAlways {
+			m.setStatus("Claude offered no rule to remember for this; approve once with a", true)
+			return m, nil, true
+		}
+		label := map[string]string{"a": "approved", "A": "approved for this session", "R": "approved for this repo"}[key]
+		m.pendingLabel = label + ": " + p.Summary
+		return m, m.decide(proto.Decision{Session: s.ID, Request: p.ID, Behavior: proto.Allow, Scope: scope}), true
+	case "d":
+		m.ask = newAsk(askDeny, s.ID, p, "reason for Claude (optional)")
+		return m, textinput.Blink, true
+	case "!":
+		if !p.Risky {
+			m.setStatus("not risky: approve with a", false)
+			return m, nil, true
+		}
+		m.ask = newAsk(askOverride, s.ID, p, "")
+		return m, textinput.Blink, true
+	}
+	return m, nil, true
+}
+
+func newAsk(kind, session string, p proto.PendingView, placeholder string) *ask {
+	t := textinput.New()
+	t.Prompt = ""
+	t.Placeholder = placeholder
+	t.CharLimit = 500
+	t.Focus()
+	return &ask{kind: kind, session: session, request: p.ID, summary: p.Summary, input: t}
+}
+
+func (m model) updateAsk(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	a := m.ask
+	switch k.String() {
+	case "esc", "ctrl+c":
+		m.ask = nil
+		m.setStatus("", false)
+		return m, nil
+	case "enter":
+		m.ask = nil
+		text := strings.TrimSpace(a.input.Value())
+		d := proto.Decision{Session: a.session, Request: a.request}
+		switch a.kind {
+		case askDeny:
+			d.Behavior, d.Message = proto.Deny, text
+			m.pendingLabel = "denied: " + a.summary
+		case askOverride:
+			if !strings.EqualFold(text, "yes") {
+				m.setStatus("override cancelled", false)
+				return m, nil
+			}
+			d.Behavior, d.Override = proto.Allow, true
+			m.pendingLabel = "approved by override: " + a.summary
+		}
+		return m, m.decide(d)
+	}
+	var cmd tea.Cmd
+	a.input, cmd = a.input.Update(k)
+	return m, cmd
+}
+
+func (m model) decide(d proto.Decision) tea.Cmd {
+	return m.request("decide", proto.Msg{Type: proto.TypeDecide, ID: d.Session, Decide: &d})
+}
+
+// afterDecide reports the decision and, when this session has nothing else
+// held, moves on to the next session that needs you (inbox triage).
+func (m model) afterDecide(id string) model {
+	m.setStatus(m.pendingLabel, false)
+	m.pendingLabel = ""
+	if m.sel != id {
+		return m
+	}
+	s, _ := m.selected()
+	held := 0
+	for _, p := range s.Pending {
+		if !p.IsQuestion() && !p.Released {
+			held++
+		}
+	}
+	if held > 1 {
+		return m
+	}
+	list := m.sessions()
+	if next, ok := nextNeedy(list, m.index(), 1); ok && next != id {
+		m.sel = next
+	}
+	return m
+}
+
+func (m model) askView(w int) string {
+	a := m.ask
+	switch a.kind {
+	case askDeny:
+		head := " " + stUrgent.Render("Deny") + " " + a.summary
+		return ansi.Truncate(head, w, "…") + "\n " + stDim.Render("reason: ") + a.input.View() + stDim.Render("   ⏎ send · esc cancel")
+	default:
+		head := " " + stUrgent.Render("⚠ Approve without attaching?") + " " + a.summary
+		return ansi.Truncate(head, w, "…") + "\n " + stDim.Render("type yes: ") + a.input.View() + stDim.Render("   ⏎ confirm · esc cancel")
+	}
+}
+
+// keyHints are the footer's keys for what is selected.
+func (m model) keyHints() []string {
+	if _, p, ok := m.actionable(); ok {
+		if p.Risky {
+			return []string{"⏎ attach to approve", "d deny", "! override", "tab next", "j/k move"}
+		}
+		keys := []string{"a approve"}
+		if p.CanAlways {
+			keys = append(keys, "A always (session)", "R always (repo)")
+		}
+		return append(keys, "d deny", "⏎ attach", "tab next", "j/k move")
+	}
+	return []string{"⏎ attach", "F12 back", "tab next", "j/k move", "m seen", "n new", "q detach", "Q shut down"}
+}

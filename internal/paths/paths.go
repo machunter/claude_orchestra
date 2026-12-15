@@ -33,6 +33,9 @@ func TmuxConf() string { return filepath.Join(Home(), "tmux.conf") }
 // DaemonLog receives the output of a daemon started in the background.
 func DaemonLog() string { return filepath.Join(Home(), "daemon.log") }
 
+// AuditLog records every approve, deny and override made in orchestra.
+func AuditLog() string { return filepath.Join(Home(), "audit.jsonl") }
+
 // Closed lists the sessions the last shutdown closed, for restore.
 func Closed() string { return filepath.Join(Home(), "closed.json") }
 

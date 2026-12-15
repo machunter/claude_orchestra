@@ -66,16 +66,19 @@ func Run(event string, stdin io.Reader, stdout io.Writer, sock string) int {
 
 // render turns a daemon reply into Claude's PermissionRequest output, or nil.
 func render(r proto.HookReply) []byte {
-	var decision map[string]string
+	var decision map[string]any
 	switch r.Decision {
 	case proto.DecisionAllow:
-		decision = map[string]string{"behavior": "allow"}
+		decision = map[string]any{"behavior": "allow"}
+		if len(r.Permissions) > 0 && json.Valid(r.Permissions) {
+			decision["updatedPermissions"] = r.Permissions
+		}
 	case proto.DecisionDeny:
 		msg := r.Message
 		if msg == "" {
 			msg = "Denied in orchestra."
 		}
-		decision = map[string]string{"behavior": "deny", "message": msg}
+		decision = map[string]any{"behavior": "deny", "message": msg}
 	default:
 		return nil
 	}

@@ -114,6 +114,7 @@ func runDaemon(args []string) int {
 		Env:             sessionEnv(),
 		UIArgv:          []string{exe, "ui"},
 		ClosedFile:      paths.Closed(),
+		AuditLog:        paths.AuditLog(),
 	})
 	fmt.Fprintf(os.Stderr, "orchestra daemon listening on %s\n", paths.Socket())
 	if err := srv.Serve(ctx, ln); err != nil {
@@ -192,6 +193,9 @@ func printSnapshot(w io.Writer, snap proto.Snapshot) {
 				label = "waiting in session"
 			}
 			fmt.Fprintf(tw, "\t\t\t\t\t  ↳ %s (%s, %s)\n", p.Summary, label, ago(snap.At.Sub(p.Since)))
+			if p.Risky && !p.Released {
+				fmt.Fprintf(tw, "\t\t\t\t\t    ⚠ risky: %s\n", p.Why)
+			}
 			for _, q := range p.Questions {
 				opts := make([]string, len(q.Options))
 				for i, o := range q.Options {

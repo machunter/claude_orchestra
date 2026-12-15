@@ -33,6 +33,9 @@ func TmuxConf() string { return filepath.Join(Home(), "tmux.conf") }
 // DaemonLog receives the output of a daemon started in the background.
 func DaemonLog() string { return filepath.Join(Home(), "daemon.log") }
 
+// Closed lists the sessions the last shutdown closed, for restore.
+func Closed() string { return filepath.Join(Home(), "closed.json") }
+
 // TmuxSocket names orchestra's tmux server (tmux -L): $ORCHESTRA_TMUX, else "orchestra".
 func TmuxSocket() string {
 	if s := os.Getenv("ORCHESTRA_TMUX"); s != "" {

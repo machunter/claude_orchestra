@@ -31,6 +31,8 @@ const usage = `orchestra — one place to manage many Claude Code sessions
   orchestra new [flags] [prompt]              start a Claude session (--cwd, --name, --model, --mode)
   orchestra daemon [--approval-timeout 10m]   run the background service
   orchestra ui                                the session list itself (runs in tmux window 0)
+  orchestra shutdown [--force]                close every session and stop orchestra
+  orchestra restore [--forget]                reopen the sessions the last shutdown closed
   orchestra hook <Event>                      hook shim (Claude Code runs this)
   orchestra list [--watch]                    show sessions, most urgent first
   orchestra hooks-json                        print --settings JSON with orchestra's hooks
@@ -43,6 +45,10 @@ func main() {
 	switch os.Args[1] {
 	case "ui":
 		os.Exit(runUI())
+	case "shutdown":
+		os.Exit(runShutdown(os.Args[2:]))
+	case "restore":
+		os.Exit(runRestore(os.Args[2:]))
 	case "new":
 		os.Exit(runNew(os.Args[2:]))
 	case "hook":
@@ -107,6 +113,7 @@ func runDaemon(args []string) int {
 		SettingsFile:    paths.Settings(),
 		Env:             sessionEnv(),
 		UIArgv:          []string{exe, "ui"},
+		ClosedFile:      paths.Closed(),
 	})
 	fmt.Fprintf(os.Stderr, "orchestra daemon listening on %s\n", paths.Socket())
 	if err := srv.Serve(ctx, ln); err != nil {
@@ -178,7 +185,7 @@ func printSnapshot(w io.Writer, snap proto.Snapshot) {
 			activity = "“" + oneLine(s.LastMessage, 70) + "”"
 		}
 		fmt.Fprintf(tw, "%s %s\t%s\t%s\t%s\t%s\t%s\n", glyph[s.State], state, ago(snap.At.Sub(s.Since)),
-			shortID(s.ID), filepath.Base(s.Cwd), s.PermissionMode, activity)
+			s.Name, filepath.Base(s.Cwd), s.PermissionMode, activity)
 		for _, p := range s.Pending {
 			label := "waiting for you"
 			if p.Released {

@@ -82,3 +82,18 @@ func TestConfigBindsF12(t *testing.T) {
 		t.Fatal(Config)
 	}
 }
+
+func TestKillServer(t *testing.T) {
+	r := &rec{}
+	if err := (Driver{r}).KillServer(); err != nil || r.calls[0][0] != "kill-server" {
+		t.Fatalf("%q %v", r.calls, err)
+	}
+	r = &rec{fail: map[string]bool{"kill-server": true, "list-sessions": true}}
+	if err := (Driver{r}).KillServer(); err != nil {
+		t.Fatal("no server running is not an error")
+	}
+	r = &rec{fail: map[string]bool{"kill-server": true}}
+	if err := (Driver{r}).KillServer(); err == nil {
+		t.Fatal("a server that survives is an error")
+	}
+}

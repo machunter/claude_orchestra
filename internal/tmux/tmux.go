@@ -100,6 +100,17 @@ func (d Driver) SelectWindow(win string) error {
 	return err
 }
 
+// KillServer closes orchestra's tmux server and every window in it. No server is not an error.
+func (d Driver) KillServer() error {
+	_, err := d.R.Run("kill-server")
+	if err != nil {
+		if _, lerr := d.R.Run("list-sessions"); lerr != nil {
+			return nil // nothing was running
+		}
+	}
+	return err
+}
+
 // Capture returns the visible text of win's active pane.
 func (d Driver) Capture(win string) (string, error) {
 	out, err := d.R.Run("capture-pane", "-p", "-t", win)

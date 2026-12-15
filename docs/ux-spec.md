@@ -91,6 +91,9 @@ allow = ["git push*"]   # sandbox repos: push without attaching
 | `n` | New session wizard |
 | `e` | Rename / edit goal |
 | `!` | Risky override (typed confirmation) |
+| `q` | Detach; everything keeps running, `orchestra` brings the list back |
+| `Q` | Shut down orchestra and close every session (see "Shutdown and restore") |
+| `ctrl-r` / `ctrl-x` | Restore / forget the sessions the last shutdown closed (only while the banner shows) |
 
 ## New-session wizard (`n`)
 
@@ -99,6 +102,15 @@ allow = ["git push*"]   # sandbox repos: push without attaching
 3. Name (optional; otherwise auto-named from the prompt)
 4. First prompt (inline or `$EDITOR`)
 5. Advanced, collapsed: model, permission mode
+
+## Shutdown and restore
+
+`Q` in the list, or `orchestra shutdown`, closes orchestra's tmux server (every owned session) and stops the daemon.
+
+- **Confirmation scales with what you would lose.** Nothing busy: `y/n`. Any session Working, Starting or Blocked: type `yes`, as for the risky override. The CLI refuses busy sessions without `--force`.
+- **Not from inside.** `orchestra shutdown` run from a terminal inside orchestra (an owned session, or its tmux) would close itself, so it refuses without `--force` and points to `Q`.
+- **Nothing is lost.** Before closing, the daemon saves the open owned sessions (name, goal, folder, model, mode, transcript) to `closed.json`. The next list shows a banner: `↺ 3 closed at last shutdown: api-auth, docs, … ctrl-r restore · ctrl-x forget`. `orchestra restore [--forget]` does the same from the CLI. The CLI shutdown also prints each `claude --resume <id>`.
+- Restore uses `claude --resume <id>`, keeping the id. A session with no transcript never got a prompt and cannot be resumed, so it starts fresh with the same name and settings. A session that fails to restore (its folder is gone, for example) stays on the list. An unrestored list survives later shutdowns, which add to it.
 
 ## Awareness features
 
@@ -126,4 +138,5 @@ Feasible over tmux + ssh:
 ## Resolved
 
 - **D5 Approval timeout**: a Blocked request with no answer within `approval_timeout` (default 10 min, configurable) falls back to Claude's native prompt in the session. It is never auto-approved or auto-denied. The row stays 🔴 with the label "waiting in session", so attaching is the way to answer it.
+- **D7 Shutdown is reversible**: shutdown saves open owned sessions and the next start offers to restore them. A shutdown should never cost you a session's context.
 - **D6 Auto-acknowledge**: attaching to a Done session marks it seen (Done → Idle) when you detach.

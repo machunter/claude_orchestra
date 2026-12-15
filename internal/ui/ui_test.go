@@ -173,3 +173,72 @@ func TestAgo(t *testing.T) {
 		}
 	}
 }
+
+func keys(m model, ks ...tea.KeyMsg) (model, tea.Cmd) {
+	var cmd tea.Cmd
+	for _, k := range ks {
+		var next tea.Model
+		next, cmd = m.Update(k)
+		m = next.(model)
+	}
+	return m, cmd
+}
+
+func runes(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+
+func TestShutdownWithBusySessionsNeedsTypedYes(t *testing.T) {
+	m, cmd := keys(loaded(120, 30), runes("Q"))
+	if cmd != nil || m.confirm == nil || !strings.Contains(m.View(), "close 5 session(s), 2 still busy?") {
+		t.Fatalf("Q should only ask; footer: %s", m.footer(120))
+	}
+	if m, cmd = keys(m, runes("y")); cmd != nil || m.confirm == nil {
+		t.Fatal("a lone y must not shut down busy sessions")
+	}
+	if m, cmd = keys(m, runes("es"), tea.KeyMsg{Type: tea.KeyEnter}); cmd == nil || m.confirm != nil {
+		t.Fatal("yes + enter should send the shutdown")
+	}
+	if m, cmd = keys(loaded(120, 30), runes("Q"), runes("no"), tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil || m.confirm != nil {
+		t.Fatal("anything but yes cancels")
+	}
+	if m, cmd = keys(loaded(120, 30), runes("Q"), tea.KeyMsg{Type: tea.KeyEsc}); cmd != nil || m.confirm != nil {
+		t.Fatal("esc cancels")
+	}
+}
+
+func TestShutdownWhenIdleTakesY(t *testing.T) {
+	m := loaded(120, 30)
+	snap := sample()
+	snap.Sessions = snap.Sessions[2:3] // one Done session: nothing busy
+	next, _ := m.Update(snapMsg(snap))
+	m = next.(model)
+	if m2, cmd := keys(m, runes("Q"), runes("n")); cmd != nil || m2.confirm != nil {
+		t.Fatal("n should cancel without a request")
+	}
+	if _, cmd := keys(m, runes("Q"), runes("y")); cmd == nil {
+		t.Fatal("y should send the shutdown")
+	}
+}
+
+func TestClosedBannerOffersRestore(t *testing.T) {
+	m := loaded(120, 30)
+	if _, cmd := keys(m, tea.KeyMsg{Type: tea.KeyCtrlR}); cmd != nil {
+		t.Fatal("ctrl+r with nothing closed should do nothing")
+	}
+	snap := sample()
+	snap.Closed = []proto.Closed{{ID: "c1", Name: "old-auth", Cwd: "/w/api"}, {ID: "c2", Name: "old-docs", Cwd: "/w/site"}}
+	next, _ := m.Update(snapMsg(snap))
+	m = next.(model)
+	v := m.View()
+	if !strings.Contains(v, "2 closed at last shutdown: old-auth, old-docs") || !strings.Contains(v, "restore") {
+		t.Fatalf("no banner:\n%s", v)
+	}
+	if n := strings.Count(v, "\n"); n >= 30 {
+		t.Fatalf("banner pushed the view past the window: %d lines", n)
+	}
+	if _, cmd := keys(m, tea.KeyMsg{Type: tea.KeyCtrlR}); cmd == nil {
+		t.Fatal("ctrl+r should restore")
+	}
+	if _, cmd := keys(m, tea.KeyMsg{Type: tea.KeyCtrlX}); cmd == nil {
+		t.Fatal("ctrl+x should forget")
+	}
+}

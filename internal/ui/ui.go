@@ -126,7 +126,15 @@ type model struct {
 	status    string
 	statusErr bool
 	form      *form
-	attached  string // session shown with select-window; acked on return if Done (D6)
+	attached  string   // session shown with select-window; acked on return if Done (D6)
+	confirm   *confirm // asking "shut down?"
+}
+
+// confirm is the shutdown question. With busy sessions a stray y must not
+// close them, so it takes typing "yes" (like the risky override).
+type confirm struct {
+	typed  bool   // needs "yes" + enter, not y
+	answer string // typed so far
 }
 
 func newModel(o Options) model { return model{o: o, now: time.Now(), w: 100, h: 30} }
@@ -192,6 +200,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.form != nil {
 			return m.updateForm(msg)
 		}
+		if m.confirm != nil {
+			return m.updateConfirm(msg)
+		}
 		return m.handleKey(msg)
 	}
 	return m, nil
@@ -228,8 +239,45 @@ func (m model) handleResult(r resultMsg) (tea.Model, tea.Cmd) {
 		return m, tea.ExecProcess(c, func(err error) tea.Msg { return execDoneMsg{id, err} })
 	case "ack":
 		m.setStatus("", false)
+	case "shutdown":
+		return m, tea.Quit
+	case "restore":
+		m.setStatus(fmt.Sprintf("restored %d session(s)", r.res.Count), false)
+	case "forget":
+		m.setStatus("forgot the closed sessions", false)
 	}
 	return m, nil
+}
+
+func (m model) updateConfirm(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	c := *m.confirm
+	yes := false
+	switch key := k.String(); {
+	case key == "esc" || key == "ctrl+c":
+	case !c.typed:
+		yes = key == "y" || key == "Y"
+	case key == "enter":
+		yes = strings.EqualFold(strings.TrimSpace(c.answer), "yes")
+	case key == "backspace":
+		if c.answer != "" {
+			c.answer = c.answer[:len(c.answer)-1]
+		}
+		m.confirm = &c
+		return m, nil
+	default:
+		if k.Type == tea.KeyRunes && len(c.answer) < 8 {
+			c.answer += string(k.Runes)
+		}
+		m.confirm = &c
+		return m, nil
+	}
+	m.confirm = nil
+	if !yes {
+		m.setStatus("", false)
+		return m, nil
+	}
+	m.setStatus("shutting down…", false)
+	return m, m.request("shutdown", proto.Msg{Type: proto.TypeShutdown})
 }
 
 func withoutTMUX(env []string) []string {
@@ -254,6 +302,19 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, func() tea.Msg { _ = exec.Command("tmux", "detach-client").Run(); return nil }
 		}
 		return m, tea.Quit
+	case "Q":
+		_, busy := m.openBusy()
+		m.confirm = &confirm{typed: busy > 0}
+		return m, nil
+	case "ctrl+r":
+		if len(m.snap.Closed) > 0 {
+			m.setStatus("restoring…", false)
+			return m, m.request("restore", proto.Msg{Type: proto.TypeRestore})
+		}
+	case "ctrl+x":
+		if len(m.snap.Closed) > 0 {
+			return m, m.request("forget", proto.Msg{Type: proto.TypeForget})
+		}
 	case "j", "down":
 		if i+1 < len(list) {
 			m.sel = list[i+1].ID
@@ -454,6 +515,10 @@ func (m model) View() string {
 	detail := m.detailView(w)
 	detailH := strings.Count(detail, "\n")
 	listH := max(m.h-2-detailH-3, 3)
+	if banner := m.closedBanner(w); banner != "" {
+		b.WriteString(banner + "\n")
+		listH = max(listH-1, 3)
+	}
 	list := m.sessions()
 	if len(list) == 0 {
 		msg := "  No sessions yet. Press n to start one."
@@ -611,8 +676,30 @@ func (m model) detailView(w int) string {
 	return b.String()
 }
 
+// closedBanner offers to bring back what the last shutdown closed.
+func (m model) closedBanner(w int) string {
+	c := m.snap.Closed
+	if len(c) == 0 {
+		return ""
+	}
+	names := make([]string, len(c))
+	for i, s := range c {
+		names[i] = s.Name
+	}
+	keys := "  " + stKey.Render("ctrl+r") + " restore  " + stKey.Render("ctrl+x") + " forget"
+	text := fmt.Sprintf(" ↺ %d closed at last shutdown: %s", len(c), strings.Join(names, ", "))
+	return ansi.Truncate(text, max(w-lipgloss.Width(keys), 10), "…") + keys
+}
+
 func (m model) footer(w int) string {
-	keys := []string{"⏎ attach", "F12 back", "tab next", "j/k move", "m seen", "n new", "q quit"}
+	if m.confirm != nil {
+		q := " " + stUrgent.Render(m.shutdownQuestion())
+		if m.confirm.typed {
+			return ansi.Truncate(q+" Type yes to confirm: "+m.confirm.answer+"█", w, "…") + "\n " + stDim.Render("esc cancels")
+		}
+		return ansi.Truncate(q+" y/n", w, "…")
+	}
+	keys := []string{"⏎ attach", "F12 back", "tab next", "j/k move", "m seen", "n new", "q detach", "Q shut down"}
 	for i, k := range keys {
 		sp := strings.IndexByte(k, ' ')
 		keys[i] = stKey.Render(k[:sp]) + k[sp:]
@@ -626,6 +713,27 @@ func (m model) footer(w int) string {
 		st = stErr.Render(st)
 	}
 	return ansi.Truncate(left, w, "…") + "\n " + ansi.Truncate(st, w-2, "…")
+}
+
+func (m model) openBusy() (open, busy int) {
+	for _, s := range m.sessions() {
+		if s.State != "ended" {
+			open++
+		}
+		if s.Busy() {
+			busy++
+		}
+	}
+	return open, busy
+}
+
+func (m model) shutdownQuestion() string {
+	open, busy := m.openBusy()
+	q := fmt.Sprintf("Shut down orchestra and close %d session(s)", open)
+	if busy > 0 {
+		q += fmt.Sprintf(", %d still busy", busy)
+	}
+	return q + "?"
 }
 
 func (m model) formView(w int) string {

@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ type fakeTmux struct {
 	env      map[string]map[string]string
 	selected string
 	uiCalls  int
+	killed   bool
 	next     int
 }
 
@@ -66,6 +69,14 @@ func (f *fakeTmux) Windows() (map[string]bool, error) {
 		out[k] = v
 	}
 	return out, nil
+}
+
+func (f *fakeTmux) KillServer() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.killed = true
+	f.windows = map[string]bool{}
+	return nil
 }
 
 func (f *fakeTmux) set(win, screen string, alive bool) {
@@ -360,4 +371,33 @@ func request(t *testing.T, sock string, msg proto.Msg) proto.Result {
 		t.Fatal(err)
 	}
 	return res
+}
+
+func TestShutdownKillsTmuxAndStops(t *testing.T) {
+	ft := newFakeTmux()
+	sock := filepath.Join(sockDir(t), "o.sock")
+	ln, err := Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Config{Socket: sock, Tmux: ft, TickEvery: time.Hour})
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(context.Background(), ln) }()
+
+	if res := request(t, sock, proto.Msg{Type: proto.TypeShutdown}); !res.OK {
+		t.Fatalf("shutdown: %+v", res)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("daemon still serving after shutdown")
+	}
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	if !ft.killed {
+		t.Fatal("tmux server not closed")
+	}
 }

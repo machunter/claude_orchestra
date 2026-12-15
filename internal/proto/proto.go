@@ -14,6 +14,9 @@ const (
 	TypeSpawn     = "spawn"     // start a new owned session; replies Result
 	TypeAttach    = "attach"    // show session ID's tmux window; replies Result
 	TypeAck       = "ack"       // mark session ID seen (Done → Idle); replies Result
+	TypeShutdown  = "shutdown"  // close the tmux server and stop the daemon; replies Result first
+	TypeRestore   = "restore"   // resume the sessions the last shutdown closed; replies Result
+	TypeForget    = "forget"    // drop the sessions the last shutdown closed; replies Result
 )
 
 // Msg is the first line every connection sends.
@@ -33,12 +36,27 @@ type SpawnReq struct {
 	Prompt         string `json:"prompt,omitempty"`
 	Model          string `json:"model,omitempty"`
 	PermissionMode string `json:"permission_mode,omitempty"`
+	Goal           string `json:"goal,omitempty"`   // default: the prompt's first line
+	Resume         string `json:"resume,omitempty"` // Claude session id to resume (claude --resume)
 }
 
-// Result answers spawn, attach and ack.
+// Closed is an owned session a shutdown closed. Its transcript remains, so it can be resumed.
+type Closed struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Goal           string    `json:"goal,omitempty"`
+	Cwd            string    `json:"cwd"`
+	Model          string    `json:"model,omitempty"`
+	PermissionMode string    `json:"permission_mode,omitempty"`
+	Transcript     string    `json:"transcript,omitempty"` // none: it never got a prompt, so it restarts fresh
+	ClosedAt       time.Time `json:"closed_at"`
+}
+
+// Result answers spawn, attach, ack, restore and forget.
 type Result struct {
 	OK    bool   `json:"ok"`
 	ID    string `json:"id,omitempty"`
+	Count int    `json:"count,omitempty"` // restore: sessions resumed
 	Error string `json:"error,omitempty"`
 }
 
@@ -117,10 +135,16 @@ type Snapshot struct {
 	Type     string        `json:"type"` // "snapshot"
 	At       time.Time     `json:"at"`
 	Sessions []SessionView `json:"sessions"`
+	Closed   []Closed      `json:"closed,omitempty"` // closed by the last shutdown, not yet restored
 }
 
 // IsQuestion reports whether the item asks the user to pick an option
 // (AskUserQuestion, folder trust) rather than to approve a tool call.
 func (p PendingView) IsQuestion() bool {
 	return p.Tool == "AskUserQuestion" || p.Tool == "TrustFolder"
+}
+
+// Busy reports whether closing the session now would cut off work in progress.
+func (v SessionView) Busy() bool {
+	return v.State == "working" || v.State == "starting" || v.State == "blocked"
 }

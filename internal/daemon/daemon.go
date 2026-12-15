@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +42,7 @@ type Config struct {
 	UIArgv       []string          // the TUI, run in window 0 if the tmux session is missing
 	TrustAfter   time.Duration     // no hook this long after spawn: look for the trust dialog (F5)
 	QuietAfter   time.Duration     // Working and silent this long: check the pane for an interrupt (F10)
+	ClosedFile   string            // where Shutdown lists the sessions it closed; empty disables restore
 }
 
 // Tmux is what the daemon needs from the tmux driver.
@@ -50,6 +52,22 @@ type Tmux interface {
 	SelectWindow(win string) error
 	Capture(win string) (string, error)
 	Windows() (map[string]bool, error)
+	KillServer() error
+}
+
+// Shutdown closes orchestra's tmux server, and with it the TUI and every owned
+// Claude session, then stops the daemon. The open owned sessions are saved to
+// ClosedFile first, so the next daemon can offer to restore them (their
+// transcripts stay, so `claude --resume <id>` works). Held hooks see the
+// socket close and fall back to Claude's own prompt.
+func (s *Server) Shutdown() {
+	s.saveClosed()
+	if s.cfg.Tmux != nil {
+		_ = s.cfg.Tmux.KillServer()
+	}
+	if s.stop != nil {
+		s.stop()
+	}
 }
 
 func (c *Config) defaults() {
@@ -97,6 +115,8 @@ type Server struct {
 	logMu    sync.Mutex
 	log      *os.File
 	ctx      context.Context
+	stop     context.CancelFunc
+	closed   []proto.Closed // closed by the last shutdown, not yet restored
 }
 
 // waiter is a held PermissionRequest hook.
@@ -118,6 +138,7 @@ func New(cfg Config) *Server {
 		waiters:  map[string]*waiter{},
 		subs:     map[chan proto.Snapshot]struct{}{},
 		quiet:    map[string]int{},
+		closed:   loadClosed(cfg.ClosedFile),
 	}
 }
 
@@ -144,6 +165,8 @@ func Listen(sock string) (net.Listener, error) {
 
 // Serve accepts connections on ln until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	ctx, s.stop = context.WithCancel(ctx)
+	defer s.stop()
 	s.ctx = ctx
 	if s.cfg.EventLog != "" {
 		f, err := os.OpenFile(s.cfg.EventLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -297,7 +320,12 @@ func (s *Server) handle(conn net.Conn) {
 		_ = json.NewEncoder(conn).Encode(s.Snapshot())
 	case proto.TypeSubscribe:
 		s.handleSubscribe(conn)
-	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck:
+	case proto.TypeShutdown:
+		// Answer first: the TUI asking for this runs in a window that is about to go.
+		_ = json.NewEncoder(conn).Encode(proto.Result{OK: true})
+		conn.Close()
+		s.Shutdown()
+	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck, proto.TypeRestore, proto.TypeForget:
 		defer conn.Close()
 		var res proto.Result
 		var err error
@@ -312,6 +340,10 @@ func (s *Server) handle(conn net.Conn) {
 			err = s.Attach(msg.ID)
 		case proto.TypeAck:
 			err = s.Ack(msg.ID)
+		case proto.TypeRestore:
+			res.Count, err = s.Restore()
+		case proto.TypeForget:
+			err = s.Forget()
 		}
 		res.OK = err == nil
 		if err != nil {
@@ -553,7 +585,7 @@ func (s *Server) apply(id string, e state.Event) {
 func (s *Server) Snapshot() proto.Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	snap := proto.Snapshot{Type: "snapshot", At: s.cfg.Now(), Sessions: []proto.SessionView{}}
+	snap := proto.Snapshot{Type: "snapshot", At: s.cfg.Now(), Sessions: []proto.SessionView{}, Closed: slices.Clone(s.closed)}
 	list := make([]state.Session, 0, len(s.sessions))
 	for _, sess := range s.sessions {
 		list = append(list, sess)

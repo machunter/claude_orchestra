@@ -181,3 +181,132 @@ func runNew(args []string) int {
 	fmt.Println(res.ID)
 	return 0
 }
+
+// runShutdown closes orchestra's tmux server (every owned session) and stops the daemon.
+func runShutdown(args []string) int {
+	fs := flag.NewFlagSet("shutdown", flag.ExitOnError)
+	force := fs.Bool("force", false, "close sessions even if some are busy, or this terminal is one of them")
+	_ = fs.Parse(args)
+
+	if inside := os.Getenv("ORCHESTRA_SESSION"); (inside != "" || insideOurTmux()) && !*force {
+		fmt.Fprintln(os.Stderr, "orchestra: this terminal runs inside orchestra, so shutting down closes it too")
+		fmt.Fprintln(os.Stderr, "run `orchestra shutdown --force` to do it anyway, or shut down from the list (Q)")
+		return 1
+	}
+
+	if !daemonUp() {
+		if err := tmuxDriver().KillServer(); err != nil {
+			fmt.Fprintln(os.Stderr, "orchestra:", err)
+			return 1
+		}
+		fmt.Println("orchestra was not running; its tmux server is closed")
+		return 0
+	}
+	snap, err := fetchSnapshot()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	var open, busy []proto.SessionView
+	for _, s := range snap.Sessions {
+		if s.State != "ended" {
+			open = append(open, s)
+		}
+		if s.Busy() {
+			busy = append(busy, s)
+		}
+	}
+	if len(busy) > 0 && !*force {
+		fmt.Fprintln(os.Stderr, "orchestra: these sessions are still busy:")
+		for _, s := range busy {
+			fmt.Fprintf(os.Stderr, "  %s %-20s %s\n", glyph[s.State], s.Name, s.State)
+		}
+		fmt.Fprintln(os.Stderr, "run `orchestra shutdown --force` to close them anyway")
+		return 1
+	}
+	c, err := net.DialTimeout("unix", paths.Socket(), time.Second)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	_ = json.NewEncoder(c).Encode(proto.Msg{Type: proto.TypeShutdown})
+	var res proto.Result
+	_ = json.NewDecoder(c).Decode(&res)
+	c.Close()
+	for i := 0; i < 30 && daemonUp(); i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if daemonUp() {
+		fmt.Fprintln(os.Stderr, "orchestra: daemon still running")
+		return 1
+	}
+	fmt.Printf("orchestra stopped; closed %d session(s)\n", len(open))
+	owned := 0
+	for _, s := range open {
+		if s.Owned {
+			owned++
+			fmt.Printf("  %-20s cd %q && claude --resume %s\n", s.Name, s.Cwd, s.ID)
+		}
+	}
+	if owned > 0 {
+		fmt.Println("reopen them all with `orchestra restore`, or from the list next time you run `orchestra`")
+	}
+	return 0
+}
+
+// runRestore reopens the sessions the last shutdown closed (or forgets them).
+func runRestore(args []string) int {
+	fs := flag.NewFlagSet("restore", flag.ExitOnError)
+	forget := fs.Bool("forget", false, "drop the list instead; transcripts stay for claude --resume")
+	_ = fs.Parse(args)
+	exe, err := selfExe()
+	if err == nil {
+		err = ensureDaemon(exe)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	msg := proto.Msg{Type: proto.TypeRestore}
+	if *forget {
+		msg.Type = proto.TypeForget
+	}
+	c, err := net.DialTimeout("unix", paths.Socket(), time.Second)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	defer c.Close()
+	_ = json.NewEncoder(c).Encode(msg)
+	var res proto.Result
+	if err := json.NewDecoder(c).Decode(&res); err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	switch {
+	case *forget && res.OK:
+		fmt.Println("forgot the closed sessions")
+	case res.Count > 0:
+		fmt.Printf("restored %d session(s); run `orchestra` to see them\n", res.Count)
+	}
+	if !res.OK {
+		fmt.Fprintln(os.Stderr, "orchestra:", res.Error)
+		return 1
+	}
+	return 0
+}
+
+func fetchSnapshot() (proto.Snapshot, error) {
+	var snap proto.Snapshot
+	c, err := net.DialTimeout("unix", paths.Socket(), time.Second)
+	if err != nil {
+		return snap, err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := json.NewEncoder(c).Encode(proto.Msg{Type: proto.TypeList}); err != nil {
+		return snap, err
+	}
+	err = json.NewDecoder(c).Decode(&snap)
+	return snap, err
+}

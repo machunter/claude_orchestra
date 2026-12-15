@@ -36,6 +36,10 @@ func (s *Server) Spawn(req proto.SpawnReq) (string, error) {
 
 	id := newUUID()
 	argv := []string{s.cfg.ClaudeBin, "--session-id", id, "--settings", s.cfg.SettingsFile}
+	if req.Resume != "" {
+		id = req.Resume
+		argv = []string{s.cfg.ClaudeBin, "--resume", id, "--settings", s.cfg.SettingsFile}
+	}
 	if req.Model != "" {
 		argv = append(argv, "--model", req.Model)
 	}
@@ -51,13 +55,22 @@ func (s *Server) Spawn(req proto.SpawnReq) (string, error) {
 	}
 	env["ORCHESTRA_SESSION"] = id
 
+	goal := req.Goal
+	if goal == "" {
+		goal = firstLine(req.Prompt)
+	}
+
 	s.spawnMu.Lock()
 	defer s.spawnMu.Unlock()
 	s.mu.Lock()
+	if old, ok := s.sessions[id]; ok && old.State != state.Ended {
+		s.mu.Unlock()
+		return "", fmt.Errorf("spawn: session %s is already open", old.Name)
+	}
 	name := s.uniqueName(sessionName(req))
 	now := s.cfg.Now()
 	s.sessions[id] = state.Session{
-		ID: id, Name: name, Goal: firstLine(req.Prompt), Cwd: req.Cwd, Owned: true,
+		ID: id, Name: name, Goal: goal, Cwd: req.Cwd, Owned: true,
 		Model: req.Model, PermissionMode: req.PermissionMode, State: state.Starting, Since: now,
 	}
 	s.mu.Unlock()

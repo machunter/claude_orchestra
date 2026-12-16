@@ -138,6 +138,8 @@ type model struct {
 type confirm struct {
 	typed  bool   // needs "yes" + enter, not y
 	answer string // typed so far
+	kill   string // set: kill this session (K), not shut down (Q)
+	name   string // the session's name, for the question
 }
 
 func newModel(o Options) model { return model{o: o, now: time.Now(), w: 100, h: 30} }
@@ -192,6 +194,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.ackIfDone(id)
 		}
 		return m, nil
+	case editorDoneMsg:
+		return m.editorDone(msg)
 	case execDoneMsg:
 		if msg.err != nil {
 			m.setStatus("attach: "+msg.err.Error(), true)
@@ -250,6 +254,9 @@ func (m model) handleResult(r resultMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "decide":
 		return m.afterDecide(r.id), nil
+	case "reply", "pick", "interrupt", "kill":
+		m.setStatus(m.pendingLabel, false)
+		m.pendingLabel = ""
 	case "restore":
 		m.setStatus(fmt.Sprintf("restored %d session(s)", r.res.Count), false)
 	case "forget":
@@ -285,6 +292,10 @@ func (m model) updateConfirm(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setStatus("", false)
 		return m, nil
 	}
+	if c.kill != "" {
+		m.pendingLabel = "killed " + c.name + " · claude --resume " + c.kill + " brings it back"
+		return m, m.request("kill", proto.Msg{Type: proto.TypeKill, ID: c.kill})
+	}
 	m.setStatus("shutting down…", false)
 	return m, m.request("shutdown", proto.Msg{Type: proto.TypeShutdown})
 }
@@ -301,6 +312,9 @@ func withoutTMUX(env []string) []string {
 
 func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if next, cmd, ok := m.approvalKey(k.String()); ok {
+		return next, cmd
+	}
+	if next, cmd, ok := m.actionKey(k.String()); ok {
 		return next, cmd
 	}
 	list := m.sessions()
@@ -749,7 +763,14 @@ func (m model) closedBanner(w int) string {
 
 func (m model) footer(w int) string {
 	if m.confirm != nil {
-		q := " " + stUrgent.Render(m.shutdownQuestion())
+		question := m.shutdownQuestion()
+		if m.confirm.kill != "" {
+			question = "Kill " + m.confirm.name + "? Claude stops; its conversation stays resumable."
+			if m.confirm.typed {
+				question = "Kill " + m.confirm.name + "? It is busy: the work in progress stops."
+			}
+		}
+		q := " " + stUrgent.Render(question)
 		if m.confirm.typed {
 			return ansi.Truncate(q+" Type yes to confirm: "+m.confirm.answer+"█", w, "…") + "\n " + stDim.Render("esc cancels")
 		}

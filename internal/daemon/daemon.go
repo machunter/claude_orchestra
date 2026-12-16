@@ -47,6 +47,11 @@ type Config struct {
 	ClosedFile   string            // where Shutdown lists the sessions it closed; empty disables restore
 	AuditLog     string            // every approve, deny and override, appended as JSON lines; empty disables
 	StateFile    string            // owned sessions, saved on exit and recovered on start; empty disables
+
+	// Notify shows a desktop notification when sessions start needing you
+	// (nil disables). Calls are batched: at most one per NotifyEvery.
+	Notify      func(title, body string)
+	NotifyEvery time.Duration
 }
 
 // Tmux is what the daemon needs from the tmux driver.
@@ -59,6 +64,12 @@ type Tmux interface {
 	KillServer() error
 	SessionWindows() ([]tmux.Window, error)
 	Tag(win, id string) error
+	SendKeys(win string, keys ...string) error
+	SendText(win, text string) error
+	Paste(win, text string) error
+	KillWindow(win string) error
+	SetOption(win, name, value string) error
+	ActiveWindow() (win string, attached bool)
 }
 
 // Shutdown closes orchestra's tmux server, and with it the TUI and every owned
@@ -91,6 +102,9 @@ func (c *Config) defaults() {
 	}
 	if c.QuietAfter == 0 {
 		c.QuietAfter = 5 * time.Second
+	}
+	if c.NotifyEvery == 0 {
+		c.NotifyEvery = 10 * time.Second
 	}
 	if c.ClaudeBin == "" {
 		c.ClaudeBin = "claude"
@@ -125,8 +139,11 @@ type Server struct {
 	log      *os.File
 	ctx      context.Context
 	stop     context.CancelFunc
-	closed   []proto.Closed // closed by the last shutdown, not yet restored
-	closing  bool           // Shutdown closed tmux: no sessions to save
+	closed   []proto.Closed       // closed by the last shutdown, not yet restored
+	closing  bool                 // Shutdown closed tmux: no sessions to save
+	escAt    map[string]time.Time // session → last interrupt, to space out Escapes
+	removed  map[string]time.Time // killed sessions: their late hooks are ignored
+	present  chan proto.Snapshot  // latest snapshot for the badge and notifications
 }
 
 // waiter is a held PermissionRequest hook.
@@ -149,6 +166,9 @@ func New(cfg Config) *Server {
 		subs:     map[chan proto.Snapshot]struct{}{},
 		quiet:    map[string]int{},
 		closed:   loadClosed(cfg.ClosedFile),
+		escAt:    map[string]time.Time{},
+		removed:  map[string]time.Time{},
+		present:  make(chan proto.Snapshot, 1),
 	}
 }
 
@@ -204,6 +224,8 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		ln.Close()
 	}()
 	go s.ticker(ctx)
+	go s.presenter(ctx)
+	s.broadcast()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -348,7 +370,8 @@ func (s *Server) handle(conn net.Conn) {
 		_ = json.NewEncoder(conn).Encode(proto.Result{OK: true})
 		conn.Close()
 		s.Shutdown()
-	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck, proto.TypeRestore, proto.TypeForget, proto.TypeDecide:
+	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck, proto.TypeRestore, proto.TypeForget, proto.TypeDecide,
+		proto.TypeReply, proto.TypePick, proto.TypeInterrupt, proto.TypeKill:
 		defer conn.Close()
 		var res proto.Result
 		var err error
@@ -373,6 +396,14 @@ func (s *Server) handle(conn net.Conn) {
 				break
 			}
 			err = s.Answer(*msg.Decide)
+		case proto.TypeReply:
+			err = s.Reply(msg.ID, msg.Text)
+		case proto.TypePick:
+			err = s.Pick(msg.ID, msg.Option)
+		case proto.TypeInterrupt:
+			err = s.Interrupt(msg.ID)
+		case proto.TypeKill:
+			err = s.Kill(msg.ID)
 		}
 		res.OK = err == nil
 		if err != nil {
@@ -426,6 +457,16 @@ func (s *Server) handleHook(conn net.Conn, r *bufio.Reader, msg proto.Msg) {
 		return
 	}
 	now := s.cfg.Now()
+	s.mu.Lock()
+	_, gone := s.removed[id]
+	s.mu.Unlock()
+	if gone { // killed from the list: its dying hooks must not bring it back
+		if msg.Event != "PermissionRequest" {
+			_, _ = conn.Write([]byte("{}\n"))
+		}
+		conn.Close()
+		return
+	}
 	s.touch(id, msg.OrchestraID != "", p)
 
 	if msg.Event == "PermissionRequest" {
@@ -613,6 +654,10 @@ func (s *Server) apply(id string, e state.Event) {
 	s.mu.Lock()
 	sess, ok := s.sessions[id]
 	if !ok {
+		if _, gone := s.removed[id]; gone {
+			s.mu.Unlock()
+			return
+		}
 		sess = state.Session{ID: id, State: state.Starting, Since: e.At}
 	}
 	s.sessions[id] = state.Apply(sess, e, s.cfg.State)
@@ -691,6 +736,14 @@ func (s *Server) handleSubscribe(conn net.Conn) {
 // broadcast sends a fresh snapshot to every subscriber, replacing any it hasn't read yet.
 func (s *Server) broadcast() {
 	snap := s.Snapshot()
+	select { // latest wins, like the subscribers below
+	case <-s.present:
+	default:
+	}
+	select {
+	case s.present <- snap:
+	default:
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for ch := range s.subs {

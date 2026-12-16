@@ -129,13 +129,28 @@ allow = ["git push*"]   # sandbox repos: push without attaching
 
 A request held during the swap falls back to Claude's own prompt and shows as "waiting in session", like after `approval_timeout` (D5). With no saved state, a session showing Claude's permission prompt on screen comes back 🔴 "permission prompt in the session". Without that, the session would look idle while it waits for you.
 
+## Acting on a session from the list (step 5)
+
+Every key types into the session's tmux window, so each one checks first that the keys can't land somewhere else.
+
+- **`r` reply** opens a one-line prompt in the footer. `⏎` sends it, `ctrl-e` moves it into `$VISUAL`/`$EDITOR` for a longer message, and multi-line text goes in as one bracketed paste. It works when the turn has ended and while Claude works; Claude Code queues the message for its next step, and the footer says so. It is refused while a permission request, question or trust dialog is waiting, because typed text would answer it. The daemon also reads the bottom of the screen first and refuses if any Claude dialog is up, even one it has no record of.
+- **`1`–`9` pick** answer:
+  - Claude's question picker, when it asks one question with one answer. The digit selects and submits (F18). Several questions, or several answers, need the session (`⏎`).
+  - The folder trust dialog: `2` trusts the folder, `1` exits. Orchestra moves the cursor and confirms (F12).
+  - A numbered list at the end of Claude's last message ("1. Patch it / 2. Rewrite it — which?"): the digit is sent as the reply.
+  - **Never** a permission request. Those go through `a`/`d`/`!` so the risk policy holds.
+- **`x` stop** presses Escape once: it stops the turn, cancels a question, or turns down a permission prompt (F19). It does nothing when there is nothing to stop. A second `x` within 2 s is ignored, because a double Escape opens Claude's rewind menu.
+- **`K` kill** closes the session's window after a confirmation: `y` for an idle session, typed `yes` for a busy one. The session leaves the list, and the status line shows the `claude --resume <id>` that brings it back. On an ended session, `K` just removes the row.
+- The footer lists only the keys that work for the selected session.
+
 ## Awareness features
 
 - **Goal line** per session (from the first prompt, editable).
 - **Since you last looked**: a mechanical digest from tool events (files edited, test result deltas, commits). An LLM summary is opt-in.
 - **Conflict warning**: two sessions writing the same file in the same checkout.
 - **Stall detection**: see the Stalled state above.
-- **Notifications**: a macOS notification on → Blocked/Asking (batched, 10s window), a tmux status badge `🔴1 🟠1`, plus a bell.
+- **Notifications** (built): a macOS notification when a session becomes Blocked or Asking, or gets a new request. The first comes at once; any more within 10 s are combined into one ("3 sessions need you"). There is none for the session you are looking at in orchestra's tmux. Turn them off with `ORCHESTRA_NOTIFY=off`. Clicking one opens Script Editor (an osascript limit); a later version could use `terminal-notifier` to jump to the session.
+- **Status badge** (built): orchestra's tmux status line shows `🔴1 🟠2 🟡1` while you are in a session, and each window's tab carries its state dot. Not built: the bell.
 - **Cost**: per session + the day's total in the header.
 
 ## Remote (post-MVP, D4)

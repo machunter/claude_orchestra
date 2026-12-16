@@ -62,9 +62,10 @@ func InputKey(tool string, input json.RawMessage) string {
 func ParseQuestions(input json.RawMessage) []proto.Question {
 	var in struct {
 		Questions []struct {
-			Header   string `json:"header"`
-			Question string `json:"question"`
-			Options  []struct {
+			Header      string `json:"header"`
+			Question    string `json:"question"`
+			MultiSelect bool   `json:"multiSelect"`
+			Options     []struct {
 				Label string `json:"label"`
 			} `json:"options"`
 		} `json:"questions"`
@@ -74,7 +75,7 @@ func ParseQuestions(input json.RawMessage) []proto.Question {
 	}
 	out := make([]proto.Question, 0, len(in.Questions))
 	for _, q := range in.Questions {
-		pq := proto.Question{Header: q.Header, Question: q.Question}
+		pq := proto.Question{Header: q.Header, Question: q.Question, Multi: q.MultiSelect}
 		for _, o := range q.Options {
 			pq.Options = append(pq.Options, o.Label)
 		}
@@ -97,4 +98,30 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return string(r[:n-1]) + "…"
+}
+
+// NumberedOptions counts the options in a numbered list ("1. …", "2) …") at
+// the end of a message, so a digit can answer "which one?" (0 if none). The
+// list must start at 1 and sit in the last 20 lines.
+func NumberedOptions(text string) int {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if len(lines) > 20 {
+		lines = lines[len(lines)-20:]
+	}
+	best, next := 0, 1
+	for _, l := range lines {
+		l = strings.TrimLeft(strings.TrimSpace(l), "*_")
+		if len(l) >= 3 && l[0] >= '1' && l[0] <= '9' && (l[1] == '.' || l[1] == ')') && l[2] == ' ' {
+			switch n := int(l[0] - '0'); n {
+			case next:
+				next++
+			case 1:
+				next = 2
+			default:
+				continue
+			}
+			best = next - 1
+		}
+	}
+	return best
 }

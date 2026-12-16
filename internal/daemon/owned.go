@@ -69,6 +69,7 @@ func (s *Server) Spawn(req proto.SpawnReq) (string, error) {
 	}
 	name := s.uniqueName(sessionName(req))
 	now := s.cfg.Now()
+	delete(s.removed, id) // resuming a session killed earlier
 	s.sessions[id] = state.Session{
 		ID: id, Name: name, Goal: goal, Cwd: req.Cwd, Owned: true,
 		Model: req.Model, PermissionMode: req.PermissionMode, State: state.Starting, Since: now,

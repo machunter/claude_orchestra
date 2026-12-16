@@ -26,7 +26,10 @@ type Exec struct {
 }
 
 // Run implements Runner.
-func (e Exec) Run(args ...string) ([]byte, error) {
+func (e Exec) Run(args ...string) ([]byte, error) { return e.RunInput(nil, args...) }
+
+// RunInput is Run with stdin, for commands that read it (load-buffer -).
+func (e Exec) RunInput(stdin []byte, args ...string) ([]byte, error) {
 	full := []string{"-L", e.Socket}
 	if e.Config != "" {
 		full = append(full, "-f", e.Config)
@@ -35,6 +38,9 @@ func (e Exec) Run(args ...string) ([]byte, error) {
 	var out, errb bytes.Buffer
 	cmd := exec.Command("tmux", full...)
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	if err := cmd.Run(); err != nil {
 		return out.Bytes(), fmt.Errorf("tmux %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
 	}
@@ -131,6 +137,71 @@ func (d Driver) Windows() (map[string]bool, error) {
 		ws[l] = true
 	}
 	return ws, nil
+}
+
+// SendKeys presses tmux keys (Enter, Escape, Down, a digit…) in win.
+func (d Driver) SendKeys(win string, keys ...string) error {
+	_, err := d.R.Run(append([]string{"send-keys", "-t", win}, keys...)...)
+	return err
+}
+
+// SendText types text literally, without pressing Enter.
+func (d Driver) SendText(win, text string) error {
+	_, err := d.R.Run("send-keys", "-t", win, "-l", "--", text)
+	return err
+}
+
+// stdinRunner is a Runner that can feed stdin to tmux; Exec is one.
+type stdinRunner interface {
+	RunInput(stdin []byte, args ...string) ([]byte, error)
+}
+
+// Paste pastes text into win as one bracketed paste (the app asked for it:
+// Claude does), so newlines don't submit early. Without stdin support in the
+// runner, the text goes on the command line, which tmux limits to about 16 KB.
+func (d Driver) Paste(win, text string) error {
+	const buf = "orchestra-reply"
+	var err error
+	if r, ok := d.R.(stdinRunner); ok {
+		_, err = r.RunInput([]byte(text), "load-buffer", "-b", buf, "-")
+	} else {
+		_, err = d.R.Run("set-buffer", "-b", buf, "--", text)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = d.R.Run("paste-buffer", "-p", "-d", "-b", buf, "-t", win)
+	return err
+}
+
+// KillWindow closes win and the program in it.
+func (d Driver) KillWindow(win string) error {
+	_, err := d.R.Run("kill-window", "-t", win)
+	return err
+}
+
+// SetOption sets a user option (@name): on window win, or globally if win is empty.
+func (d Driver) SetOption(win, name, value string) error {
+	args := []string{"set-option", "-g", name, value}
+	if win != "" {
+		args = []string{"set-option", "-w", "-t", win, name, value}
+	}
+	_, err := d.R.Run(args...)
+	return err
+}
+
+// ActiveWindow is the window the orchestra session shows, and whether a
+// terminal is attached to it, i.e. what the user can be looking at.
+func (d Driver) ActiveWindow() (win string, attached bool) {
+	out, err := d.R.Run("display-message", "-p", "-t", "="+Session, "#{window_id} #{session_attached}")
+	if err != nil {
+		return "", false
+	}
+	f := strings.Fields(string(out))
+	if len(f) != 2 {
+		return "", false
+	}
+	return f[0], f[1] != "0"
 }
 
 // Window is one session window as tmux sees it.
@@ -250,6 +321,11 @@ set -g remain-on-exit off
 set -g status-style "bg=colour236,fg=colour250"
 set -g status-left " orchestra "
 set -g status-left-length 20
-set -g status-right " F12 back to list "
+set -g status-interval 2
+set -g status-right "#{@orchestra_badge} F12 back to list "
+set -g status-right-length 60
+set -g window-status-format " #{@orchestra_glyph}#W "
+set -g window-status-current-format " #{@orchestra_glyph}#W "
+set -g window-status-current-style "bg=colour239,fg=colour255,bold"
 bind -n F12 select-window -t =orchestra:0
 `

@@ -135,3 +135,20 @@ func TestTrustPromptKeepsLastEvent(t *testing.T) {
 		t.Fatal("trust dialog is seen on screen, not an event from Claude")
 	}
 }
+
+func TestNumberedOptions(t *testing.T) {
+	cases := map[string]int{
+		"Two ways:\n1. Patch it\n2. Rewrite it\n\nWhich?":  2,
+		"**1. Fast**\n**2. Safe**\n3) Both":                3,
+		"Done. Ran 3 tests.":                               0,
+		"Steps:\n1. a\n2. b\n3. c\n\nThen:\n1. yes\n2. no": 2,
+		"2. starts at two\n3. nope":                        0,
+		"1.5 GB freed":                                     0,
+		"1. only one":                                      1,
+	}
+	for text, want := range cases {
+		if got := NumberedOptions(text); got != want {
+			t.Errorf("%q: got %d, want %d", text, got, want)
+		}
+	}
+}

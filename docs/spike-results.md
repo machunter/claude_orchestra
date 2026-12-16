@@ -84,6 +84,16 @@ Consequences:
 
 **F17. Other hooks can rewrite the command.** A user's PreToolUse hook (`rtk`) turned `ls` into `rtk ls` before the PermissionRequest. Claude's suggested rule followed the rewrite (`rtk ls *`). Risk is classified on what the request says will run.
 
+## Found while building step 5 (live tests, Claude Code 2.1.348, Haiku)
+
+**F18. Picker keys.** A single question with one answer takes a digit and submits at once (`2` → "Green"). With several questions, the picker shows tabs (`Fruit ✔  Toppings  Submit`) and a digit answers the current one and moves on. A multi-select question shows `[ ]` boxes: a digit only toggles, and you still need "Next" and "Submit". Its footer reads "space to toggle", where a single choice reads "enter to select". Orchestra answers only the single-question, single-answer case from the list.
+
+**F19. Escape on a permission prompt turns it down.** With a request held, one Escape closed the prompt, the command never ran, and the session showed 🟡 "interrupted". A second Escape within 2 s was refused by orchestra on purpose.
+
+**F20. Typing while Claude works is queued.** A reply sent during a running `sleep` was read after the tool finished, and Claude acted on it ("BANANA"). A multi-line bracketed paste followed by Enter (150 ms later) arrived as one message.
+
+**F21. The trust dialog is unchanged in 2.1.348** ("❯ No, exit" first, then "Yes, I trust this folder"). `Down Enter` from the list trusted the folder, and the session went on to its first prompt.
+
 ## Environment notes
 
 - **Your default permission mode is `auto`.** Sessions in auto mode will rarely send `PermissionRequest`, because the classifier decides. Orchestra should start sessions in your default mode, show the mode on the row, and let the wizard override it. In auto mode the value is mostly the 🟠 Asking/Done tracking.

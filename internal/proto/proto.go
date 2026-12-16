@@ -18,6 +18,10 @@ const (
 	TypeRestore   = "restore"   // resume the sessions the last shutdown closed; replies Result
 	TypeForget    = "forget"    // drop the sessions the last shutdown closed; replies Result
 	TypeDecide    = "decide"    // approve or deny a held request; replies Result
+	TypeReply     = "reply"     // type Text into session ID's prompt and press Enter; replies Result
+	TypePick      = "pick"      // choose Option (1-based) in session ID's question; replies Result
+	TypeInterrupt = "interrupt" // press Escape in session ID; replies Result
+	TypeKill      = "kill"      // close session ID's window, or drop an ended session; replies Result
 )
 
 // Msg is the first line every connection sends.
@@ -29,6 +33,8 @@ type Msg struct {
 	ID          string          `json:"id,omitempty"`           // session, for attach/ack
 	Spawn       *SpawnReq       `json:"spawn,omitempty"`
 	Decide      *Decision       `json:"decide,omitempty"`
+	Text        string          `json:"text,omitempty"`   // reply
+	Option      int             `json:"option,omitempty"` // pick, 1-based
 }
 
 // Behaviors and scopes of a Decision.
@@ -122,6 +128,7 @@ type Question struct {
 	Header   string   `json:"header"`
 	Question string   `json:"question"`
 	Options  []string `json:"options"`
+	Multi    bool     `json:"multi,omitempty"` // multiSelect: options toggle, then a submit step
 }
 
 // PendingView is a held permission request or question.

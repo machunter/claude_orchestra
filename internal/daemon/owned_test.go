@@ -28,11 +28,14 @@ type fakeTmux struct {
 	names    map[string]string
 	cwds     map[string]string
 	tags     map[string]string
+	keys     []string          // "win key…", "win text:<t>", "win paste:<t>" in order
+	options  map[string]string // "win name" (win empty = global) → value
+	active   string            // ActiveWindow; empty = detached
 }
 
 func newFakeTmux() *fakeTmux {
 	return &fakeTmux{windows: map[string]bool{}, screens: map[string]string{}, argv: map[string][]string{}, env: map[string]map[string]string{},
-		names: map[string]string{}, cwds: map[string]string{}, tags: map[string]string{}}
+		names: map[string]string{}, cwds: map[string]string{}, tags: map[string]string{}, options: map[string]string{}}
 }
 
 func (f *fakeTmux) EnsureUI([]string, map[string]string) error {
@@ -103,6 +106,59 @@ func (f *fakeTmux) KillServer() error {
 	f.killed = true
 	f.windows = map[string]bool{}
 	return nil
+}
+
+func (f *fakeTmux) SendKeys(win string, keys ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keys = append(f.keys, win+" "+strings.Join(keys, " "))
+	return nil
+}
+
+func (f *fakeTmux) SendText(win, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keys = append(f.keys, win+" text:"+text)
+	return nil
+}
+
+func (f *fakeTmux) Paste(win, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keys = append(f.keys, win+" paste:"+text)
+	return nil
+}
+
+func (f *fakeTmux) KillWindow(win string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.windows[win] = false
+	return nil
+}
+
+func (f *fakeTmux) SetOption(win, name, value string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.options[strings.TrimSpace(win+" "+name)] = value
+	return nil
+}
+
+func (f *fakeTmux) ActiveWindow() (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.active, f.active != ""
+}
+
+func (f *fakeTmux) sent() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.keys...)
+}
+
+func (f *fakeTmux) option(key string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.options[key]
 }
 
 func (f *fakeTmux) set(win, screen string, alive bool) {

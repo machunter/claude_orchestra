@@ -125,3 +125,67 @@ func TestRespawnUI(t *testing.T) {
 		t.Fatalf("args = %q", r.calls[len(r.calls)-1])
 	}
 }
+
+type stdinRec struct {
+	rec
+	stdin []byte
+}
+
+func (r *stdinRec) RunInput(stdin []byte, args ...string) ([]byte, error) {
+	r.stdin = stdin
+	return r.Run(args...)
+}
+
+func TestPasteUsesStdinWhenItCan(t *testing.T) {
+	r := &stdinRec{}
+	if err := (Driver{r}).Paste("@3", "line one\nline two"); err != nil {
+		t.Fatal(err)
+	}
+	if string(r.stdin) != "line one\nline two" {
+		t.Fatalf("stdin = %q", r.stdin)
+	}
+	want := [][]string{{"load-buffer", "-b", "orchestra-reply", "-"}, {"paste-buffer", "-p", "-d", "-b", "orchestra-reply", "-t", "@3"}}
+	if !slices.EqualFunc(r.calls, want, slices.Equal) {
+		t.Fatalf("calls = %q", r.calls)
+	}
+}
+
+func TestPasteFallsBackToSetBuffer(t *testing.T) {
+	r := &rec{}
+	if err := (Driver{r}).Paste("@3", "-x"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.calls[0], []string{"set-buffer", "-b", "orchestra-reply", "--", "-x"}) {
+		t.Fatalf("calls = %q", r.calls)
+	}
+}
+
+func TestSendTextIsLiteral(t *testing.T) {
+	r := &rec{}
+	_ = Driver{r}.SendText("@3", "-n Enter")
+	if !slices.Equal(r.calls[0], []string{"send-keys", "-t", "@3", "-l", "--", "-n Enter"}) {
+		t.Fatalf("calls = %q", r.calls)
+	}
+}
+
+func TestActiveWindow(t *testing.T) {
+	r := &rec{out: map[string]string{"display-message": "@4 1\n"}}
+	if w, att := (Driver{r}).ActiveWindow(); w != "@4" || !att {
+		t.Fatalf("%q %v", w, att)
+	}
+	r.out["display-message"] = "@0 0\n"
+	if _, att := (Driver{r}).ActiveWindow(); att {
+		t.Fatal("detached reported as attached")
+	}
+}
+
+func TestSetOption(t *testing.T) {
+	r := &rec{}
+	d := Driver{r}
+	_ = d.SetOption("", "@orchestra_badge", "🔴1")
+	_ = d.SetOption("@2", "@orchestra_glyph", "🟠 ")
+	if !slices.Equal(r.calls[0], []string{"set-option", "-g", "@orchestra_badge", "🔴1"}) ||
+		!slices.Equal(r.calls[1], []string{"set-option", "-w", "-t", "@2", "@orchestra_glyph", "🟠 "}) {
+		t.Fatalf("calls = %q", r.calls)
+	}
+}

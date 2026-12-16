@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -111,6 +112,9 @@ func newAsk(kind, session string, p proto.PendingView, placeholder string) *ask 
 }
 
 func (m model) updateAsk(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.ask.kind == askReply {
+		return m.updateReply(k)
+	}
 	a := m.ask
 	switch k.String() {
 	case "esc", "ctrl+c":
@@ -172,6 +176,8 @@ func (m model) afterDecide(id string) model {
 func (m model) askView(w int) string {
 	a := m.ask
 	switch a.kind {
+	case askReply:
+		return m.replyView(w)
 	case askDeny:
 		head := " " + stUrgent.Render("Deny") + " " + a.summary
 		return ansi.Truncate(head, w, "…") + "\n " + stDim.Render("reason: ") + a.input.View() + stDim.Render("   ⏎ send · esc cancel")
@@ -185,13 +191,45 @@ func (m model) askView(w int) string {
 func (m model) keyHints() []string {
 	if _, p, ok := m.actionable(); ok {
 		if p.Risky {
-			return []string{"⏎ attach to approve", "d deny", "! override", "tab next", "j/k move"}
+			return []string{"⏎ attach to approve", "d deny", "! override", "x stop", "tab next", "j/k move"}
 		}
 		keys := []string{"a approve"}
 		if p.CanAlways {
 			keys = append(keys, "A always (session)", "R always (repo)")
 		}
-		return append(keys, "d deny", "⏎ attach", "tab next", "j/k move")
+		return append(keys, "d deny", "⏎ attach", "x stop", "tab next", "j/k move")
 	}
-	return []string{"⏎ attach", "F12 back", "tab next", "j/k move", "m seen", "n new", "q detach", "Q shut down"}
+	s, ok := m.selected()
+	if !ok {
+		return []string{"n new", "q detach", "Q shut down"}
+	}
+	n := m.pickable()
+	if _, q, ok := m.question(); ok {
+		if q.Tool == "TrustFolder" {
+			return []string{"2 trust folder", "1 no, exit", "⏎ look first", "K kill", "tab next", "j/k move"}
+		}
+		keys := []string{"⏎ answer in session"}
+		if n > 0 {
+			keys = []string{fmt.Sprintf("1-%d pick", n), "⏎ attach"}
+		}
+		return append(keys, "x cancel", "tab next", "j/k move")
+	}
+	var keys []string
+	switch s.State {
+	case "ended":
+		return []string{"K remove", "tab next", "j/k move", "n new", "q detach", "Q shut down"}
+	case "working", "stalled":
+		keys = []string{"⏎ attach", "r reply", "x stop"}
+	case "starting":
+		keys = []string{"⏎ attach", "K kill"}
+	default:
+		if n > 0 {
+			keys = append(keys, fmt.Sprintf("1-%d pick", n))
+		}
+		keys = append(keys, "r reply", "⏎ attach", "m seen")
+	}
+	if m.releasedOnly() {
+		keys = []string{"⏎ answer in session", "x stop"}
+	}
+	return append(keys, "tab next", "j/k move", "K kill", "n new", "q detach", "Q shut down")
 }

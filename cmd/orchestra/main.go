@@ -37,6 +37,8 @@ const usage = `orchestra — one place to manage many Claude Code sessions
   orchestra hook <Event>                      hook shim (Claude Code runs this)
   orchestra list [--watch]                    show sessions, most urgent first
   orchestra hooks-json                        print --settings JSON with orchestra's hooks
+
+Set ORCHESTRA_NOTIFY=off before starting orchestra to turn off desktop notifications.
 `
 
 func main() {
@@ -119,6 +121,7 @@ func runDaemon(args []string) int {
 		ClosedFile:      paths.Closed(),
 		AuditLog:        paths.AuditLog(),
 		StateFile:       paths.State(),
+		Notify:          notifier(),
 	})
 	fmt.Fprintf(os.Stderr, "orchestra daemon listening on %s\n", paths.Socket())
 	if err := srv.Serve(ctx, ln); err != nil {
@@ -126,6 +129,18 @@ func runDaemon(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// notifier is macOS notifications through osascript, unless turned off with
+// ORCHESTRA_NOTIFY=off or there is no osascript (not a Mac).
+func notifier() func(title, body string) {
+	if v := strings.ToLower(os.Getenv("ORCHESTRA_NOTIFY")); v == "off" || v == "0" || v == "false" {
+		return nil
+	}
+	if _, err := exec.LookPath("osascript"); err != nil {
+		return nil
+	}
+	return daemon.MacNotify
 }
 
 func runList(args []string) int {

@@ -117,3 +117,23 @@ func TestFollowReplaysBackgroundButNotInterrupts(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+func TestShellLabelComesFromTheToolCall(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	call := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"sleep 45","run_in_background":true}}]}}`
+	if err := os.WriteFile(path, []byte(call+"\n"+shellLaunch+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	got := make(chan Event, 2)
+	go Follow(ctx, path, 10*time.Millisecond, func(e Event) { got <- e })
+	select {
+	case e := <-got:
+		if e.Kind != BackgroundStarted || e.Label != "sleep 45" {
+			t.Fatalf("event %+v", e)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no event")
+	}
+}

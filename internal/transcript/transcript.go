@@ -29,7 +29,8 @@ type Event struct {
 	Kind  Kind
 	Task  string    // background task id: the shell's task id or the agent's id
 	What  string    // background: "shell" or "agent"
-	Label string    // background agent: its description
+	Label string    // background: the agent's or the command's description
+	Call  string    // background started: the tool call (tool_use id) that launched it
 	At    time.Time // the record's timestamp, if it has one
 }
 
@@ -42,13 +43,26 @@ const interruptPrefix = "[Request interrupted by user"
 // start once it appears.
 func Follow(ctx context.Context, path string, poll time.Duration, fn func(Event)) {
 	var off int64
+	labels := map[string]string{} // background tool call → its description, from Claude's tool_use
+	handle := func(line []byte, replay bool) {
+		for id, l := range BackgroundCalls(line) {
+			labels[id] = l
+		}
+		ev, ok := Parse(line)
+		if !ok || replay && ev.Kind == Interrupted {
+			return
+		}
+		if ev.Kind == BackgroundStarted && ev.Label == "" {
+			ev.Label = labels[ev.Call]
+		}
+		delete(labels, ev.Call)
+		fn(ev)
+	}
 	if data, err := os.ReadFile(path); err == nil {
 		end := bytes.LastIndexByte(data, '\n') + 1
 		off = int64(end)
 		for _, line := range bytes.Split(data[:end], []byte("\n")) {
-			if ev, ok := Parse(line); ok && ev.Kind != Interrupted {
-				fn(ev)
-			}
+			handle(line, true)
 		}
 	}
 	var partial []byte
@@ -89,9 +103,7 @@ func Follow(ctx context.Context, path string, poll time.Duration, fn func(Event)
 			}
 			line := partial[:i]
 			partial = partial[i+1:]
-			if ev, ok := Parse(line); ok {
-				fn(ev)
-			}
+			handle(line, false)
 		}
 	}
 }
@@ -114,6 +126,18 @@ func Parse(line []byte) (Event, bool) {
 	if json.Unmarshal(line, &rec) != nil || rec.Type != "user" {
 		return Event{}, false
 	}
+	call := ""
+	var blocks []struct {
+		Type      string `json:"type"`
+		ToolUseID string `json:"tool_use_id"`
+	}
+	if json.Unmarshal(rec.Message.Content, &blocks) == nil {
+		for _, b := range blocks {
+			if b.Type == "tool_result" {
+				call = b.ToolUseID
+			}
+		}
+	}
 	if len(rec.Result) > 0 && rec.Result[0] == '{' {
 		var r struct {
 			BackgroundTaskID string `json:"backgroundTaskId"`
@@ -125,9 +149,9 @@ func Parse(line []byte) (Event, bool) {
 		if json.Unmarshal(rec.Result, &r) == nil {
 			switch {
 			case r.BackgroundTaskID != "":
-				return Event{Kind: BackgroundStarted, Task: r.BackgroundTaskID, What: "shell", At: rec.Timestamp}, true
+				return Event{Kind: BackgroundStarted, Task: r.BackgroundTaskID, What: "shell", Call: call, At: rec.Timestamp}, true
 			case r.AgentID != "" && (r.IsAsync || r.Status == "async_launched"):
-				return Event{Kind: BackgroundStarted, Task: r.AgentID, What: "agent", Label: r.Description, At: rec.Timestamp}, true
+				return Event{Kind: BackgroundStarted, Task: r.AgentID, What: "agent", Label: r.Description, Call: call, At: rec.Timestamp}, true
 			}
 		}
 	}
@@ -147,6 +171,46 @@ func Parse(line []byte) (Event, bool) {
 		}
 	}
 	return Event{}, false
+}
+
+// BackgroundCalls finds Claude's tool calls that run in the background and
+// returns a label for each (tool_use id → its description, else its command).
+func BackgroundCalls(line []byte) map[string]string {
+	if !bytes.Contains(line, []byte(`"run_in_background"`)) {
+		return nil
+	}
+	var rec struct {
+		Type    string `json:"type"`
+		Message struct {
+			Content []struct {
+				Type  string `json:"type"`
+				ID    string `json:"id"`
+				Input struct {
+					Background  any    `json:"run_in_background"`
+					Description string `json:"description"`
+					Command     string `json:"command"`
+				} `json:"input"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &rec) != nil || rec.Type != "assistant" {
+		return nil
+	}
+	out := map[string]string{}
+	for _, b := range rec.Message.Content {
+		if b.Type != "tool_use" || (b.Input.Background != true && b.Input.Background != "true") {
+			continue
+		}
+		label := b.Input.Description
+		if label == "" {
+			label = strings.TrimSpace(strings.SplitN(b.Input.Command, "\n", 2)[0])
+		}
+		if r := []rune(label); len(r) > 80 {
+			label = string(r[:79]) + "…"
+		}
+		out[b.ID] = label
+	}
+	return out
 }
 
 // texts is a message's text: a plain string, or its text blocks.

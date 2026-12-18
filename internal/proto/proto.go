@@ -164,7 +164,7 @@ type SessionView struct {
 	Model           string        `json:"model,omitempty"`
 	Owned           bool          `json:"owned"`
 	Pending         []PendingView `json:"pending,omitempty"`
-	Recent          []string      `json:"recent,omitempty"` // last tool calls, newest last
+	Recent          []string      `json:"recent,omitempty"`     // last tool calls, newest last
 	Background      []TaskView    `json:"background,omitempty"` // background shells and agents still running
 }
 

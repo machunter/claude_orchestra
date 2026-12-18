@@ -55,3 +55,65 @@ func TestFollowSkipsHistoryAndHandlesPartialLines(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+const (
+	shellLaunch = `{"type":"user","timestamp":"2026-12-16T03:17:07.554Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background with ID: b1lxs3x9a."}]},"toolUseResult":{"stdout":"","backgroundTaskId":"b1lxs3x9a"}}`
+	agentLaunch = `{"type":"user","timestamp":"2026-12-18T03:14:31.382Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_2","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a751a334e","description":"Adversary on step 10"}}`
+	shellDone   = `{"type":"user","message":{"content":"<task-notification>\n<task-id>b1lxs3x9a</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<status>completed</status>\n<summary>Background command finished</summary>\n</task-notification>"}}`
+	agentWaits  = `{"type":"user","message":{"content":"<task-notification>\n<task-id>a751a334e</task-id>\n<tool-use-id>toolu_9</tool-use-id>\n<status>completed</status>\n<summary>Agent \"Adversary\" is waiting on its own background task</summary>\n</task-notification>"}}`
+	agentDone   = `{"type":"user","message":{"content":[{"type":"text","text":"<task-notification>\n<task-id>a751a334e</task-id>\n<tool-use-id>toolu_9</tool-use-id>\n<status>killed</status>\n<summary>Agent \"Adversary\" finished</summary>\n</task-notification>"}]}}`
+	plainResult = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_3","content":"ok"}]},"toolUseResult":{"stdout":"ok","stderr":""}}`
+)
+
+func TestParseBackground(t *testing.T) {
+	ev, ok := Parse([]byte(shellLaunch))
+	if !ok || ev.Kind != BackgroundStarted || ev.Task != "b1lxs3x9a" || ev.What != "shell" || ev.At.IsZero() {
+		t.Fatalf("shell launch: %+v %v", ev, ok)
+	}
+	ev, ok = Parse([]byte(agentLaunch))
+	if !ok || ev.Kind != BackgroundStarted || ev.Task != "a751a334e" || ev.What != "agent" || ev.Label != "Adversary on step 10" {
+		t.Fatalf("agent launch: %+v %v", ev, ok)
+	}
+	// Agents report under their own id, not the launching tool call's.
+	for _, line := range []string{shellDone, agentDone} {
+		if ev, ok := Parse([]byte(line)); !ok || ev.Kind != BackgroundDone || (ev.Task != "b1lxs3x9a" && ev.Task != "a751a334e") {
+			t.Fatalf("done: %+v %v", ev, ok)
+		}
+	}
+	if _, ok := Parse([]byte(agentWaits)); ok {
+		t.Fatal("an agent waiting on its own work is not done")
+	}
+	if _, ok := Parse([]byte(plainResult)); ok {
+		t.Fatal("an ordinary tool result is not background work")
+	}
+}
+
+func TestFollowReplaysBackgroundButNotInterrupts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	old := shellLaunch + "\n" + agentLaunch + "\n" + shellDone + "\n" +
+		`{"type":"user","message":{"content":"[Request interrupted by user]"}}` + "\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	got := make(chan Event, 8)
+	go Follow(ctx, path, 10*time.Millisecond, func(e Event) { got <- e })
+	var kinds []Kind
+	for len(kinds) < 3 {
+		select {
+		case e := <-got:
+			kinds = append(kinds, e.Kind)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("replayed %v", kinds)
+		}
+	}
+	if kinds[0] != BackgroundStarted || kinds[1] != BackgroundStarted || kinds[2] != BackgroundDone {
+		t.Fatalf("replayed %v", kinds)
+	}
+	select {
+	case e := <-got:
+		t.Fatalf("also replayed %+v", e)
+	case <-time.After(100 * time.Millisecond):
+	}
+}

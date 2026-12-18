@@ -94,6 +94,8 @@ Consequences:
 
 **F21. The trust dialog is unchanged in 2.1.348** ("❯ No, exit" first, then "Yes, I trust this folder"). `Down Enter` from the list trusted the folder, and the session went on to its first prompt.
 
+**F22. Background work is in the transcript, not the hooks.** A background shell's tool result carries `toolUseResult.backgroundTaskId`; a background agent's carries `isAsync`, `status: "async_launched"`, `agentId` and its description. Each reports later as a user record `<task-notification>` with `<task-id>` (the shell's task id or the agent's id) and a status (completed, failed, killed). An agent's notification has a different `<tool-use-id>` from its launch, so the task id is the key. An agent can first report "is waiting on its own background task", which is not the end. The daemon replays these from the whole transcript when it starts following one, so work launched before a restart still shows. Found when llmll-development showed ⚪ idle while its adversary agent ran for hours.
+
 ## Environment notes
 
 - **Your default permission mode is `auto`.** Sessions in auto mode will rarely send `PermissionRequest`, because the classifier decides. Orchestra should start sessions in your default mode, show the mode on the row, and let the wizard override it. In auto mode the value is mostly the 🟠 Asking/Done tracking.

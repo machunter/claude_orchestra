@@ -222,6 +222,8 @@ func (m model) keyHints() []string {
 		keys = []string{"⏎ attach", "r reply", "x stop"}
 	case "starting":
 		keys = []string{"⏎ attach", "K kill"}
+	case "background":
+		keys = []string{"⏎ attach", "r reply"}
 	default:
 		if n > 0 {
 			keys = append(keys, fmt.Sprintf("1-%d pick", n))

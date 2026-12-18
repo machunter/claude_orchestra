@@ -22,9 +22,10 @@ const (
 	Stalled
 	Idle
 	Ended
+	Background // the turn ended, but background shells or agents it started are still running
 )
 
-var names = [...]string{"starting", "working", "blocked", "asking", "done", "stalled", "idle", "ended"}
+var names = [...]string{"starting", "working", "blocked", "asking", "done", "stalled", "idle", "ended", "background"}
 
 // Parse returns the state named name (as String gives it); unknown names are Idle.
 func Parse(name string) State {
@@ -56,10 +57,12 @@ func (s State) Urgency() int {
 		return 3
 	case Working, Starting:
 		return 4
-	case Idle:
+	case Background:
 		return 5
-	default:
+	case Idle:
 		return 6
+	default:
+		return 7
 	}
 }
 
@@ -82,7 +85,21 @@ const (
 	Ack         // user marked the session seen
 	Tick        // timer, for stall detection
 	TrustPrompt // the pane shows Claude's folder trust dialog (F5); no hook fires until answered
+	BackgroundStarted
+	BackgroundDone
 )
+
+// BackgroundMaxAge is when a background task with no word of finishing is
+// forgotten: its notification can be lost if Claude restarted meanwhile.
+const BackgroundMaxAge = 24 * time.Hour
+
+// Task is a background shell or agent the session launched.
+type Task struct {
+	ID    string
+	What  string // "shell" or "agent"
+	Label string // agent description
+	Since time.Time
+}
 
 // TrustTool is the Pending.Tool of the folder trust dialog.
 const TrustTool = "TrustFolder"
@@ -124,6 +141,8 @@ type Event struct {
 	NotificationType string
 	Pending          *Pending // for PermissionRequest
 	RequestID        string   // for PermissionClosed / PermissionReleased
+	Source           string   // SessionStart: startup, resume, clear or compact
+	Task             *Task    // BackgroundStarted / BackgroundDone (ID only)
 }
 
 // Config holds tunables.
@@ -153,17 +172,22 @@ type Session struct {
 	AskingHeuristic bool // Asking came from "ends with ?", not from a real question
 	Pending         []Pending
 	Recent          []string // last finished tool calls, newest last
+	Background      []Task   // background work still running
 }
 
 // Apply returns the session after event e.
 func Apply(s Session, e Event, cfg Config) Session {
 	s.Pending = append([]Pending(nil), s.Pending...) // never alias the caller's slices
 	s.Recent = append([]string(nil), s.Recent...)
-	if e.Kind != Ack && e.Kind != Tick && e.Kind != TrustPrompt {
+	s.Background = append([]Task(nil), s.Background...)
+	if e.Kind != Ack && e.Kind != Tick && e.Kind != TrustPrompt && e.Kind != BackgroundStarted && e.Kind != BackgroundDone {
 		s.LastEventAt = e.At
 	}
 	switch e.Kind {
 	case SessionStart:
+		if e.Source == "startup" || e.Source == "resume" {
+			s.Background = nil // a new Claude process: earlier background work died with the old one
+		}
 		before := len(s.Pending)
 		s.Pending = dropTool(s.Pending, TrustTool)
 		trusted := len(s.Pending) != before
@@ -230,6 +254,9 @@ func Apply(s Session, e Event, cfg Config) Session {
 		if LooksLikeQuestion(e.Text) {
 			s.AskingHeuristic = true
 			s = setState(s, Asking, e.At)
+		} else if len(s.Background) > 0 {
+			s.AskingHeuristic = false
+			s = setState(s, Background, e.At)
 		} else {
 			s.AskingHeuristic = false
 			s = setState(s, Done, e.At)
@@ -241,10 +268,25 @@ func Apply(s Session, e Event, cfg Config) Session {
 	case Interrupted:
 		s.Pending = nil
 		s.Activity = "interrupted"
-		if s.State != Ended && s.State != Idle {
+		if len(s.Background) > 0 && s.State != Ended {
+			s = setState(s, Background, e.At) // Escape stops the turn, not its background work
+		} else if s.State != Ended && s.State != Idle {
 			s = setState(s, Done, e.At)
 		}
+	case BackgroundStarted:
+		if e.Task != nil && !hasTask(s.Background, e.Task.ID) {
+			s.Background = append(s.Background, *e.Task)
+		}
+		if s.State == Done || s.State == Idle {
+			s = setState(s, Background, e.At)
+		}
+	case BackgroundDone:
+		if e.Task != nil {
+			s.Background = dropTask(s.Background, e.Task.ID)
+		}
+		s = backgroundSettled(s, e.At)
 	case SessionEnd:
+		s.Background = nil
 		s.Pending = nil
 		s = setState(s, Ended, e.At)
 	case Ack:
@@ -252,6 +294,14 @@ func Apply(s Session, e Event, cfg Config) Session {
 			s = setState(s, Idle, e.At)
 		}
 	case Tick:
+		kept := s.Background[:0]
+		for _, t := range s.Background {
+			if e.At.Sub(t.Since) < BackgroundMaxAge {
+				kept = append(kept, t)
+			}
+		}
+		s.Background = kept
+		s = backgroundSettled(s, e.At)
 		if s.State == Working && len(s.Pending) == 0 && cfg.StallAfter > 0 &&
 			e.At.Sub(s.LastEventAt) >= cfg.StallAfter {
 			s.Activity = "no progress for " + cfg.StallAfter.String()
@@ -259,6 +309,34 @@ func Apply(s Session, e Event, cfg Config) Session {
 		}
 	}
 	return s
+}
+
+// backgroundSettled ends the Background state once nothing runs any more.
+// Claude starts a turn by itself to report the result (F6), so Done is brief.
+func backgroundSettled(s Session, at time.Time) Session {
+	if s.State == Background && len(s.Background) == 0 {
+		return setState(s, Done, at)
+	}
+	return s
+}
+
+func hasTask(ts []Task, id string) bool {
+	for _, t := range ts {
+		if t.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func dropTask(ts []Task, id string) []Task {
+	out := ts[:0]
+	for _, t := range ts {
+		if t.ID != id {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // settle derives the state from what is pending, after a request opens or closes.

@@ -1,7 +1,8 @@
 // Package transcript follows a Claude Code session transcript (JSONL).
 //
-// For now it only detects interrupts, which fire no hook (spike F4). The
-// transcript format is not a stable API, so unknown records are ignored.
+// It detects interrupts, which fire no hook (spike F4), and background shells
+// and agents starting and finishing. The transcript format is not a stable
+// API, so unknown records are ignored.
 package transcript
 
 import (
@@ -14,22 +15,41 @@ import (
 	"time"
 )
 
-// Event is something noticed in the transcript.
-type Event int
+// Kind is the type of an Event.
+type Kind int
 
 const (
-	Interrupted Event = iota
+	Interrupted       Kind = iota // "[Request interrupted by user…]"
+	BackgroundStarted             // a background shell or agent was launched
+	BackgroundDone                // a background task reported in (completed, failed or killed)
 )
+
+// Event is something noticed in the transcript.
+type Event struct {
+	Kind  Kind
+	Task  string    // background task id: the shell's task id or the agent's id
+	What  string    // background: "shell" or "agent"
+	Label string    // background agent: its description
+	At    time.Time // the record's timestamp, if it has one
+}
 
 const interruptPrefix = "[Request interrupted by user"
 
-// Follow polls path from its current end and calls fn for each event, until
-// ctx is cancelled. A file that doesn't exist yet is read from the start once
-// it appears.
+// Follow calls fn for each event in path until ctx is cancelled. What the
+// file already holds is replayed for background tasks only, so work launched
+// before orchestra started still counts; old interrupts are not replayed.
+// Then it polls from the end. A file that doesn't exist yet is read from the
+// start once it appears.
 func Follow(ctx context.Context, path string, poll time.Duration, fn func(Event)) {
 	var off int64
-	if fi, err := os.Stat(path); err == nil {
-		off = fi.Size()
+	if data, err := os.ReadFile(path); err == nil {
+		end := bytes.LastIndexByte(data, '\n') + 1
+		off = int64(end)
+		for _, line := range bytes.Split(data[:end], []byte("\n")) {
+			if ev, ok := Parse(line); ok && ev.Kind != Interrupted {
+				fn(ev)
+			}
+		}
 	}
 	var partial []byte
 	t := time.NewTicker(poll)
@@ -78,33 +98,88 @@ func Follow(ctx context.Context, path string, poll time.Duration, fn func(Event)
 
 // Parse classifies one transcript line.
 func Parse(line []byte) (Event, bool) {
+	// Most lines are none of these; skip them before decoding.
+	if !bytes.Contains(line, []byte(interruptPrefix)) && !bytes.Contains(line, []byte("toolUseResult")) &&
+		!bytes.Contains(line, []byte("<task-notification>")) {
+		return Event{}, false
+	}
 	var rec struct {
-		Type    string `json:"type"`
-		Message struct {
+		Type      string          `json:"type"`
+		Timestamp time.Time       `json:"timestamp"`
+		Result    json.RawMessage `json:"toolUseResult"`
+		Message   struct {
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
 	if json.Unmarshal(line, &rec) != nil || rec.Type != "user" {
-		return 0, false
+		return Event{}, false
 	}
-	var text string
-	if json.Unmarshal(rec.Message.Content, &text) != nil {
-		var blocks []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+	if len(rec.Result) > 0 && rec.Result[0] == '{' {
+		var r struct {
+			BackgroundTaskID string `json:"backgroundTaskId"`
+			IsAsync          bool   `json:"isAsync"`
+			Status           string `json:"status"`
+			AgentID          string `json:"agentId"`
+			Description      string `json:"description"`
 		}
-		if json.Unmarshal(rec.Message.Content, &blocks) != nil {
-			return 0, false
-		}
-		for _, b := range blocks {
-			if b.Type == "text" && strings.HasPrefix(b.Text, interruptPrefix) {
-				return Interrupted, true
+		if json.Unmarshal(rec.Result, &r) == nil {
+			switch {
+			case r.BackgroundTaskID != "":
+				return Event{Kind: BackgroundStarted, Task: r.BackgroundTaskID, What: "shell", At: rec.Timestamp}, true
+			case r.AgentID != "" && (r.IsAsync || r.Status == "async_launched"):
+				return Event{Kind: BackgroundStarted, Task: r.AgentID, What: "agent", Label: r.Description, At: rec.Timestamp}, true
 			}
 		}
-		return 0, false
 	}
-	if strings.HasPrefix(text, interruptPrefix) {
-		return Interrupted, true
+	for _, text := range texts(rec.Message.Content) {
+		if strings.HasPrefix(text, interruptPrefix) {
+			return Event{Kind: Interrupted, At: rec.Timestamp}, true
+		}
+		if strings.HasPrefix(text, "<task-notification>") {
+			// An agent can report that it is waiting on its own background work
+			// before it finishes; that is not the end of it.
+			if strings.Contains(tag(text, "summary"), " is waiting on ") {
+				return Event{}, false
+			}
+			if id := tag(text, "task-id"); id != "" {
+				return Event{Kind: BackgroundDone, Task: id, At: rec.Timestamp}, true
+			}
+		}
 	}
-	return 0, false
+	return Event{}, false
+}
+
+// texts is a message's text: a plain string, or its text blocks.
+func texts(content json.RawMessage) []string {
+	var text string
+	if json.Unmarshal(content, &text) == nil {
+		return []string{text}
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(content, &blocks) != nil {
+		return nil
+	}
+	var out []string
+	for _, b := range blocks {
+		if b.Type == "text" {
+			out = append(out, b.Text)
+		}
+	}
+	return out
+}
+
+// tag returns the text inside <name>…</name>.
+func tag(s, name string) string {
+	i := strings.Index(s, "<"+name+">")
+	if i < 0 {
+		return ""
+	}
+	s = s[i+len(name)+2:]
+	if j := strings.Index(s, "</"+name+">"); j >= 0 {
+		return strings.TrimSpace(s[:j])
+	}
+	return ""
 }

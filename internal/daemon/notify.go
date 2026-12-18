@@ -13,7 +13,7 @@ import (
 // Glyphs per state, as in the list.
 var glyphs = map[string]string{
 	"blocked": "🔴", "asking": "🟠", "done": "🟡", "stalled": "🟣",
-	"working": "🟢", "starting": "🟢", "idle": "⚪", "ended": "⚫",
+	"working": "🟢", "starting": "🟢", "idle": "⚪", "ended": "⚫", "background": "🔵",
 }
 
 // alert is one session newly needing you.

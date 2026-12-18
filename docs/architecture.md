@@ -71,6 +71,10 @@ Per session, driven by events and timers:
 | Stop | Done, or Asking | Asking if the last assistant message ends in a question or numbered choices (heuristic, from the transcript) |
 | Notification `permission_prompt` | (no change) | confirms the native prompt is visible |
 | Notification `idle_prompt` | (hint only) | unreliable, fired before Stop once (F7) |
+| transcript: background shell (`backgroundTaskId`) or agent (`async_launched`) result | (adds a task) | Done/Idle → Background |
+| Stop with background tasks running | Background | unless it ends in a question (Asking) |
+| transcript `<task-notification>` for the task id | (drops it) | last one → Done; Claude then starts a turn itself (F6) |
+| SessionStart `startup`/`resume` | (drops all tasks) | a new Claude process; `compact` keeps them. Tasks with no news for 24 h are dropped |
 | SessionEnd / tmux window gone | Ended | |
 | timer: no events for N min while Working, error-streak ≥ 5, ctx ≥ 90% | Stalled | |
 | user `m` or detaching from a Done session | Idle | D6 |

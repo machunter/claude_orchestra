@@ -152,3 +152,49 @@ func TestNumberedOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestBackgroundWorkKeepsTheSessionBusy(t *testing.T) {
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	s := Session{ID: "x", State: Working, Since: at}
+	agent := &Task{ID: "a1", What: "agent", Label: "Adversary", Since: at}
+	s = Apply(s, Event{Kind: BackgroundStarted, At: at, Task: agent}, DefaultConfig)
+	if s.State != Working || len(s.Background) != 1 {
+		t.Fatalf("launch mid-turn: %v %d", s.State, len(s.Background))
+	}
+	s = Apply(s, Event{Kind: Stop, At: at, Text: "It runs in the background; I'll report back."}, DefaultConfig)
+	if s.State != Background {
+		t.Fatalf("turn ended with work running: %v", s.State)
+	}
+	s = Apply(s, Event{Kind: Ack, At: at}, DefaultConfig)
+	s = Apply(s, Event{Kind: SessionStart, At: at, Source: "compact"}, DefaultConfig)
+	s = Apply(s, Event{Kind: Tick, At: at.Add(3 * time.Hour)}, DefaultConfig)
+	if s.State != Background || len(s.Background) != 1 {
+		t.Fatalf("ack, compaction or a tick ended it: %v %d", s.State, len(s.Background))
+	}
+	s = Apply(s, Event{Kind: Stop, At: at, Text: "Want me to wait?"}, DefaultConfig)
+	if s.State != Asking {
+		t.Fatalf("a question still asks: %v", s.State)
+	}
+	s.State = Background
+	s = Apply(s, Event{Kind: BackgroundDone, At: at, Task: &Task{ID: "a1"}}, DefaultConfig)
+	if s.State != Done || len(s.Background) != 0 {
+		t.Fatalf("finished: %v %d", s.State, len(s.Background))
+	}
+}
+
+func TestBackgroundTaskFoundLaterOrForgotten(t *testing.T) {
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	s := Session{ID: "x", State: Idle, Since: at}
+	s = Apply(s, Event{Kind: BackgroundStarted, At: at, Task: &Task{ID: "b1", What: "shell", Since: at}}, DefaultConfig)
+	if s.State != Background {
+		t.Fatalf("replayed launch on an idle session: %v", s.State)
+	}
+	s = Apply(s, Event{Kind: Tick, At: at.Add(BackgroundMaxAge + time.Minute)}, DefaultConfig)
+	if s.State != Done || len(s.Background) != 0 {
+		t.Fatalf("a day-old task is kept: %v %d", s.State, len(s.Background))
+	}
+	s = Session{ID: "x", State: Background, Background: []Task{{ID: "b1", Since: at}}}
+	if s = Apply(s, Event{Kind: SessionStart, At: at, Source: "resume"}, DefaultConfig); len(s.Background) != 0 {
+		t.Fatal("background work survived a new Claude process")
+	}
+}

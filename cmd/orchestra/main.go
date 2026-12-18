@@ -189,7 +189,7 @@ func runList(args []string) int {
 
 var glyph = map[string]string{
 	"blocked": "🔴", "asking": "🟠", "done": "🟡", "stalled": "🟣",
-	"working": "🟢", "starting": "🟢", "idle": "⚪", "ended": "⚫",
+	"working": "🟢", "starting": "🟢", "idle": "⚪", "ended": "⚫", "background": "🔵",
 }
 
 func printSnapshot(w io.Writer, snap proto.Snapshot) {
@@ -203,6 +203,9 @@ func printSnapshot(w io.Writer, snap proto.Snapshot) {
 		activity := s.Activity
 		if s.LastMessage != "" && (s.State == "done" || s.State == "asking") {
 			activity = "“" + oneLine(s.LastMessage, 70) + "”"
+		}
+		if s.State == "background" {
+			activity = "waiting on " + s.BackgroundLabel()
 		}
 		fmt.Fprintf(tw, "%s %s\t%s\t%s\t%s\t%s\t%s\n", glyph[s.State], state, ago(snap.At.Sub(s.Since)),
 			s.Name, filepath.Base(s.Cwd), s.PermissionMode, activity)

@@ -249,12 +249,30 @@ func (s *Server) startTail(id, path string) {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.tailers[id] = cancel
-	go transcript.Follow(ctx, path, s.cfg.TranscriptPoll, func(ev transcript.Event) {
-		if ev == transcript.Interrupted {
-			s.apply(id, state.Event{Kind: state.Interrupted, At: s.cfg.Now()})
+	go transcript.Follow(ctx, path, s.cfg.TranscriptPoll, s.onTranscript(id))
+}
+
+// onTranscript applies what a session's transcript shows: interrupts, and
+// background shells and agents starting and finishing.
+func (s *Server) onTranscript(id string) func(transcript.Event) {
+	return func(ev transcript.Event) {
+		now := s.cfg.Now()
+		switch ev.Kind {
+		case transcript.Interrupted:
+			s.apply(id, state.Event{Kind: state.Interrupted, At: now})
 			s.release(id, "", "", true)
+		case transcript.BackgroundStarted, transcript.BackgroundDone:
+			since := ev.At
+			if since.IsZero() {
+				since = now
+			}
+			kind := state.BackgroundStarted
+			if ev.Kind == transcript.BackgroundDone {
+				kind = state.BackgroundDone
+			}
+			s.apply(id, state.Event{Kind: kind, At: now, Task: &state.Task{ID: ev.Task, What: ev.What, Label: ev.Label, Since: since}})
 		}
-	})
+	}
 }
 
 // promptOnScreen spots Claude's own permission prompt ("Do you want to proceed?",

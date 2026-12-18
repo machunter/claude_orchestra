@@ -478,6 +478,8 @@ func (s *Server) handleHook(conn net.Conn, r *bufio.Reader, msg proto.Msg) {
 	if ok {
 		e := state.Event{Kind: kind, At: now, Tool: p.ToolName, NotificationType: p.NotificationType}
 		switch kind {
+		case state.SessionStart:
+			e.Source = p.Source
 		case state.PromptSubmit:
 			e.Text = p.Prompt
 		case state.Stop:
@@ -531,12 +533,7 @@ func (s *Server) touch(id string, owned bool, p proto.HookPayload) {
 		}
 		ctx, cancel := context.WithCancel(s.ctx)
 		s.tailers[id] = cancel
-		go transcript.Follow(ctx, p.TranscriptPath, s.cfg.TranscriptPoll, func(ev transcript.Event) {
-			if ev == transcript.Interrupted {
-				s.apply(id, state.Event{Kind: state.Interrupted, At: s.cfg.Now()})
-				s.release(id, "", "", true)
-			}
-		})
+		go transcript.Follow(ctx, p.TranscriptPath, s.cfg.TranscriptPoll, s.onTranscript(id))
 	}
 	s.mu.Unlock()
 }
@@ -693,6 +690,9 @@ func (s *Server) Snapshot() proto.Snapshot {
 			ID: sess.ID, Name: name, Goal: sess.Goal, Window: sess.Window, Recent: sess.Recent, Host: s.cfg.Host, Cwd: sess.Cwd, State: sess.State.String(), Since: sess.Since,
 			Activity: sess.Activity, LastMessage: sess.LastMessage, AskingHeuristic: sess.AskingHeuristic,
 			PermissionMode: sess.PermissionMode, Model: sess.Model, Owned: sess.Owned,
+		}
+		for _, t := range sess.Background {
+			v.Background = append(v.Background, proto.TaskView{What: t.What, Label: t.Label, Since: t.Since})
 		}
 		for _, p := range sess.Pending {
 			v.Pending = append(v.Pending, proto.PendingView{

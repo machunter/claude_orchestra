@@ -538,7 +538,7 @@ var (
 
 var glyph = map[string]string{
 	"blocked": "🔴", "asking": "🟠", "done": "🟡", "stalled": "🟣",
-	"working": "🟢", "starting": "🟢", "idle": "⚪", "ended": "⚫",
+	"working": "🟢", "starting": "🟢", "idle": "⚪", "ended": "⚫", "background": "🔵",
 }
 
 func (m model) View() string {
@@ -619,7 +619,11 @@ func (m model) row(s proto.SessionView, w int) string {
 		head += stDim.Render(pad(shortPath(s.Cwd), folderW)) + " "
 	}
 	actW := w - lipgloss.Width(head) - lipgloss.Width(age) - 2
-	line := head + pad(rowActivity(s), max(actW, 0)) + " " + ageS + " "
+	act := rowActivity(s)
+	if s.State == "background" {
+		act = spinner(m.now) + " " + act
+	}
+	line := head + pad(act, max(actW, 0)) + " " + ageS + " "
 	if s.ID == m.sel {
 		return stSel.Render(line)
 	}
@@ -656,6 +660,8 @@ func rowActivity(s proto.SessionView) string {
 		}
 	case "ended":
 		return "ended"
+	case "background":
+		return "waiting on " + s.BackgroundLabel()
 	case "starting":
 		return "starting…"
 	}
@@ -735,6 +741,13 @@ func (m model) detailView(w int) string {
 			}
 			line(prefix + strings.TrimRight(l, " "))
 		}
+	}
+	for _, t := range s.Background {
+		label := t.Label
+		if label == "" {
+			label = "(no description)"
+		}
+		line("   " + spinner(m.now) + " background " + t.What + ": " + label + stDim.Render("  running "+ago(m.now.Sub(t.Since))))
 	}
 	if len(s.Recent) > 0 {
 		var parts []string
@@ -835,6 +848,11 @@ func (m model) formView(w int) string {
 }
 
 // ---- helpers ----
+
+// spinner turns once every four seconds with the TUI's one-second tick.
+func spinner(t time.Time) string {
+	return string([]rune("◐◓◑◒")[t.Unix()%4])
+}
 
 func spread(left, right string, w int) string {
 	gap := w - lipgloss.Width(left) - lipgloss.Width(right)

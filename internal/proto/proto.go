@@ -3,6 +3,8 @@ package proto
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -163,6 +165,14 @@ type SessionView struct {
 	Owned           bool          `json:"owned"`
 	Pending         []PendingView `json:"pending,omitempty"`
 	Recent          []string      `json:"recent,omitempty"` // last tool calls, newest last
+	Background      []TaskView    `json:"background,omitempty"` // background shells and agents still running
+}
+
+// TaskView is a background shell or agent a session launched.
+type TaskView struct {
+	What  string    `json:"what"` // shell | agent
+	Label string    `json:"label,omitempty"`
+	Since time.Time `json:"since"`
 }
 
 // Snapshot is the daemon's full state, sent to list/subscribe clients.
@@ -181,5 +191,40 @@ func (p PendingView) IsQuestion() bool {
 
 // Busy reports whether closing the session now would cut off work in progress.
 func (v SessionView) Busy() bool {
-	return v.State == "working" || v.State == "starting" || v.State == "blocked"
+	return v.State == "working" || v.State == "starting" || v.State == "blocked" || len(v.Background) > 0
+}
+
+// BackgroundLabel says what background work the session waits on ("" if none):
+// `background agent “Adversary on step 10”`, or `3 background tasks (2 agents, 1 shell)`.
+func (v SessionView) BackgroundLabel() string {
+	switch n := len(v.Background); n {
+	case 0:
+		return ""
+	case 1:
+		t := v.Background[0]
+		what := "background " + t.What
+		if t.What == "" {
+			what = "background task"
+		}
+		if t.Label != "" {
+			what += " “" + t.Label + "”"
+		}
+		return what
+	default:
+		count := map[string]int{}
+		for _, t := range v.Background {
+			count[t.What]++
+		}
+		var parts []string
+		for _, w := range []string{"agent", "shell"} {
+			if c := count[w]; c > 0 {
+				s := fmt.Sprintf("%d %s", c, w)
+				if c > 1 {
+					s += "s"
+				}
+				parts = append(parts, s)
+			}
+		}
+		return fmt.Sprintf("%d background tasks (%s)", n, strings.Join(parts, ", "))
+	}
 }

@@ -29,6 +29,7 @@ Fields: `id, host, name, goal, cwd, branch/worktree, state, state_since, current
 | 🟡 | Done | Turn ended, unacknowledged |
 | 🟣 | Stalled | No progress for N min, the same tool failing ≥5×, rate-limited, or ctx ≥ 90% |
 | 🟢 | Working | Tool running or generating |
+| 🔵 | Background | Turn ended, but background shells or agents it launched still run; Claude reports back on its own. The row spins and says what it waits on |
 | ⚪ | Idle | Done + acknowledged, or parked |
 
 Time-in-state is always shown; Blocked/Asking rows escalate visually with age.

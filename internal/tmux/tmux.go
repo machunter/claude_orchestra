@@ -328,4 +328,18 @@ set -g window-status-format " #{@orchestra_glyph}#W "
 set -g window-status-current-format " #{@orchestra_glyph}#W "
 set -g window-status-current-style "bg=colour239,fg=colour255,bold"
 bind -n F12 select-window -t =orchestra:0
+
+# Mouse: the wheel scrolls the session's own history (tmux keeps 50000 lines
+# per window). Without this the terminal scrolls its own buffer, which mixes
+# every window tmux ever drew. Up in a session enters copy mode (q or
+# scrolling back down leaves it); on the list (alternate screen) it moves the
+# selection. Option-drag still selects text the terminal's way.
+set -g mouse on
+bind -n WheelUpPane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { if -F "#{alternate_on}" { send-keys Up } { copy-mode -e } }
+bind -n WheelDownPane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { if -F "#{alternate_on}" { send-keys Down } }
+# A drag copies to the clipboard and leaves copy mode.
+if-shell "command -v pbcopy" {
+  bind -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel "pbcopy"
+  bind -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel "pbcopy"
+}
 `

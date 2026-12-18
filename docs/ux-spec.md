@@ -143,6 +143,10 @@ Every key types into the session's tmux window, so each one checks first that th
 - **`K` kill** closes the session's window after a confirmation: `y` for an idle session, typed `yes` for a busy one. The session leaves the list, and the status line shows the `claude --resume <id>` that brings it back. On an ended session, `K` just removes the row.
 - The footer lists only the keys that work for the selected session.
 
+## Scrolling
+
+Orchestra's tmux turns the mouse on. The wheel in a session scrolls that session's own history (50,000 lines per window); scrolling back to the bottom, or `q`, returns to the live view. On the list, the wheel moves the selection. Without this, the wheel scrolled the terminal's own buffer, which mixes the screens of every window tmux has drawn (reported after the step 5 upgrade). Dragging copies to the clipboard (via `pbcopy`); Option-drag in iTerm2 still selects the terminal's way. Clicking a window's tab in the status line switches to it.
+
 ## Awareness features
 
 - **Goal line** per session (from the first prompt, editable).

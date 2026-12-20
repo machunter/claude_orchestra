@@ -122,8 +122,21 @@ func Parse(line []byte) (Event, bool) {
 		Message   struct {
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
+		// A notification that arrives while Claude is mid-turn is queued, and
+		// recorded only as this attachment, never as a user record.
+		Attachment struct {
+			Type   string          `json:"type"`
+			Prompt json.RawMessage `json:"prompt"`
+		} `json:"attachment"`
 	}
-	if json.Unmarshal(line, &rec) != nil || rec.Type != "user" {
+	if json.Unmarshal(line, &rec) != nil {
+		return Event{}, false
+	}
+	switch {
+	case rec.Type == "user":
+	case rec.Type == "attachment" && rec.Attachment.Type == "queued_command":
+		return notification(rec.Attachment.Prompt, rec.Timestamp)
+	default:
 		return Event{}, false
 	}
 	call := ""
@@ -159,15 +172,23 @@ func Parse(line []byte) (Event, bool) {
 		if strings.HasPrefix(text, interruptPrefix) {
 			return Event{Kind: Interrupted, At: rec.Timestamp}, true
 		}
-		if strings.HasPrefix(text, "<task-notification>") {
-			// An agent can report that it is waiting on its own background work
-			// before it finishes; that is not the end of it.
-			if strings.Contains(tag(text, "summary"), " is waiting on ") {
-				return Event{}, false
-			}
-			if id := tag(text, "task-id"); id != "" {
-				return Event{Kind: BackgroundDone, Task: id, At: rec.Timestamp}, true
-			}
+	}
+	return notification(rec.Message.Content, rec.Timestamp)
+}
+
+// notification reads a background task's end from a task notification.
+func notification(content json.RawMessage, at time.Time) (Event, bool) {
+	for _, text := range texts(content) {
+		if !strings.HasPrefix(text, "<task-notification>") {
+			continue
+		}
+		// An agent can report that it is waiting on its own background work
+		// before it finishes; that is not the end of it.
+		if strings.Contains(tag(text, "summary"), " is waiting on ") {
+			return Event{}, false
+		}
+		if id := tag(text, "task-id"); id != "" {
+			return Event{Kind: BackgroundDone, Task: id, At: at}, true
 		}
 	}
 	return Event{}, false

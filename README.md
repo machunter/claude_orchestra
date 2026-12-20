@@ -103,4 +103,4 @@ The design is in [`docs/messaging-spec.md`](https://github.com/machunter/claude_
 
 ## License
 
-None yet: the code is public to read, but not licensed for reuse.
+MIT. See [`LICENSE`](LICENSE).

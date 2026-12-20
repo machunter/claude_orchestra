@@ -179,4 +179,5 @@ Feasible over tmux + ssh:
 - **D5 Approval timeout**: a Blocked request with no answer within `approval_timeout` (default 10 min, configurable) falls back to Claude's native prompt in the session. It is never auto-approved or auto-denied. The row stays 🔴 with the label "waiting in session", so attaching is the way to answer it.
 - **D7 Shutdown is reversible**: shutdown saves open owned sessions and the next start offers to restore them. A shutdown should never cost you a session's context.
 - **D8 Upgrades keep sessions**: shipping a new orchestra must never cost a running session. The daemon's memory is rebuilt from tmux, and only held approvals are handed back to Claude's prompt.
+- **D9–D14 Session messaging** (draft, not built): see `messaging-spec.md`.
 - **D6 Auto-acknowledge**: attaching to a Done session marks it seen (Done → Idle) when you detach.

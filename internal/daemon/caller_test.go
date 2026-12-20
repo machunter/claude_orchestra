@@ -117,3 +117,61 @@ func TestPeerPIDIsTheCallersProcess(t *testing.T) {
 		t.Fatalf("ParentPID = %d, %v; want %d", ppid, err, os.Getppid())
 	}
 }
+
+func TestSessionsAskEachOtherThroughHold(t *testing.T) {
+	ft := newFakeTmux()
+	var who atomic.Int64
+	srv, sock, _ := serveUntil(t, callers(msgCfg(ft, t.TempDir()), &who, map[int]int{8: 1002, 9: 1}))
+	api, lib := two(t, srv, sock, ft)
+
+	who.Store(8) // a tool call in lib, claiming to be api
+	res := request(t, sock, proto.Msg{Type: proto.TypePeers, OrchestraID: api})
+	if !res.OK || len(res.Peers) != 1 || res.Peers[0].Name != "api" || res.Peers[0].State != "done" {
+		t.Fatalf("peers = %+v", res)
+	}
+	res = request(t, sock, proto.Msg{Type: proto.TypeMsgNew, OrchestraID: api, To: "api", Kind: "blocker", Text: "When is the slot free?"})
+	if !res.OK {
+		t.Fatal(res.Error)
+	}
+	msgs := srv.Snapshot().Messages
+	if len(msgs) != 1 || msgs[0].From != "lib" || msgs[0].FromID != lib || msgs[0].To != api || msgs[0].Kind != "blocker" || msgs[0].Status != proto.MsgHeld {
+		t.Fatalf("messages = %+v", msgs)
+	}
+	srv.tick()
+	if len(ft.sent()) != 0 {
+		t.Fatalf("typed before the user sent it: %v", ft.sent())
+	}
+
+	who.Store(1000)
+	if res := request(t, sock, proto.Msg{Type: proto.TypeMsgSend, ID: msgs[0].ID}); !res.OK {
+		t.Fatal(res.Error)
+	}
+	who.Store(1001)
+	res = request(t, sock, proto.Msg{Type: proto.TypeMsgRead})
+	if !strings.Contains(res.Text, "From session `lib` (blocker), not from the user") ||
+		!strings.Contains(res.Text, `/x/orchestra msg send --to lib --kind reply "…"`) {
+		t.Fatalf("read %q", res.Text)
+	}
+
+	for _, c := range []struct {
+		who            int64
+		to, kind, text string
+		want           string
+	}{
+		{9, "api", "", "hi", "inside an orchestra session"},
+		{8, "lib", "", "hi", "that is this session"},
+		{8, "nobody", "", "hi", `no open session is called "nobody"`},
+		{8, "api", "order", "hi", "--kind must be one of"},
+		{8, "api", "", " \x1b ", "empty"},
+		{8, "api", "", strings.Repeat("é", proto.MaxMsgText+1), "the limit is 4000"},
+	} {
+		who.Store(c.who)
+		res := request(t, sock, proto.Msg{Type: proto.TypeMsgNew, OrchestraID: lib, To: c.to, Kind: c.kind, Text: c.text})
+		if res.OK || !strings.Contains(res.Error, c.want) {
+			t.Fatalf("%+v: got %+v, want %q", c, res, c.want)
+		}
+	}
+	if n := len(srv.Snapshot().Messages); n != 0 {
+		t.Fatalf("%d messages: a refused one was kept", n)
+	}
+}

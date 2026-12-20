@@ -34,6 +34,8 @@ const usage = `orchestra — one place to manage many Claude Code sessions
   orchestra shutdown [--force]                close every session and stop orchestra
   orchestra restore [--forget]                reopen the sessions a shutdown or crash closed
   orchestra upgrade                           switch to this binary; sessions keep running
+  orchestra peers                             (inside a session) the other sessions
+  orchestra msg send --to <name> "<text>"     (inside a session) ask another session; the user sees it first
   orchestra msg read                          (inside a session) read messages from other sessions
   orchestra hook <Event>                      hook shim (Claude Code runs this)
   orchestra list [--watch]                    show sessions, most urgent first
@@ -65,6 +67,8 @@ func main() {
 		os.Exit(hook.Run(event, os.Stdin, os.Stdout, paths.Socket()))
 	case "msg":
 		os.Exit(runMsg(os.Args[2:]))
+	case "peers":
+		os.Exit(runPeers(os.Args[2:]))
 	case "daemon":
 		os.Exit(runDaemon(os.Args[2:]))
 	case "list":
@@ -124,7 +128,7 @@ func runDaemon(args []string) int {
 		ClosedFile:      paths.Closed(),
 		AuditLog:        paths.AuditLog(),
 		StateFile:       paths.State(),
-		MsgRead:         daemon.MsgReadCommand(exe),
+		Self:            hook.Command(exe),
 		MessageFile:     paths.Messages(),
 		MessageLog:      paths.MessageLog(),
 		InboxFile:       hook.InboxFile(paths.Socket()),
@@ -241,29 +245,82 @@ func printSnapshot(w io.Writer, snap proto.Snapshot) {
 	}
 }
 
-// runMsg is what a session runs to read its messages.
-func runMsg(args []string) int {
-	if len(args) != 1 || args[0] != "read" {
-		fmt.Fprintln(os.Stderr, "usage: orchestra msg read")
-		return 2
-	}
+// sessionCall sends one request from inside a session and returns the result.
+func sessionCall(msg proto.Msg) (proto.Result, bool) {
+	msg.OrchestraID = os.Getenv("ORCHESTRA_SESSION") // a hint: the daemon goes by the caller's window
 	conn, err := net.DialTimeout("unix", paths.Socket(), time.Second)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "orchestra: daemon not running")
-		return 1
+		return proto.Result{}, false
 	}
 	defer conn.Close()
-	_ = json.NewEncoder(conn).Encode(proto.Msg{Type: proto.TypeMsgRead, OrchestraID: os.Getenv("ORCHESTRA_SESSION")})
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	_ = json.NewEncoder(conn).Encode(msg)
 	var res proto.Result
 	if err := json.NewDecoder(conn).Decode(&res); err != nil {
 		fmt.Fprintln(os.Stderr, "orchestra:", err)
-		return 1
+		return res, false
 	}
 	if !res.OK {
 		fmt.Fprintln(os.Stderr, "orchestra:", res.Error)
+		return res, false
+	}
+	return res, true
+}
+
+const msgUsage = `usage: orchestra msg read
+       orchestra msg send --to <session> [--kind question|blocker|handoff|reply] "<text>"`
+
+// runMsg is what a session runs to read and write messages.
+func runMsg(args []string) int {
+	if len(args) == 1 && args[0] == "read" {
+		res, ok := sessionCall(proto.Msg{Type: proto.TypeMsgRead})
+		if !ok {
+			return 1
+		}
+		fmt.Print(res.Text)
+		return 0
+	}
+	if len(args) == 0 || args[0] != "send" {
+		fmt.Fprintln(os.Stderr, msgUsage)
+		return 2
+	}
+	fs := flag.NewFlagSet("msg send", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	to := fs.String("to", "", "")
+	kind := fs.String("kind", "question", "")
+	if err := fs.Parse(args[1:]); err != nil || *to == "" || fs.NArg() == 0 {
+		fmt.Fprintln(os.Stderr, msgUsage)
+		return 2
+	}
+	res, ok := sessionCall(proto.Msg{Type: proto.TypeMsgNew, To: *to, Kind: *kind, Text: strings.Join(fs.Args(), " ")})
+	if !ok {
 		return 1
 	}
-	fmt.Print(res.Text)
+	fmt.Printf("%s held: the user sees it first, and may send, edit or drop it. Don't wait or poll for an answer: carry on, or end your turn and say what you asked.\n", res.ID)
+	return 0
+}
+
+// runPeers lists the other sessions, for a session that wants to ask one.
+func runPeers(args []string) int {
+	if len(args) > 0 {
+		fmt.Fprintln(os.Stderr, "usage: orchestra peers")
+		return 2
+	}
+	res, ok := sessionCall(proto.Msg{Type: proto.TypePeers})
+	if !ok {
+		return 1
+	}
+	if len(res.Peers) == 0 {
+		fmt.Println("No other sessions are open.")
+		return 0
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tFOLDER\tSTATE\tGOAL")
+	for _, p := range res.Peers {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", p.Name, p.Cwd, p.State, oneLine(p.Goal, 80))
+	}
+	tw.Flush()
 	return 0
 }
 

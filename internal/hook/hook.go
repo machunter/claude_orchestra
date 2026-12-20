@@ -4,6 +4,9 @@
 // behaves exactly as if orchestra were not installed. It prints an allow
 // decision only when the daemon replied with exactly "allow".
 //
+// The shim also tells each orchestra session, at SessionStart, how to message
+// the others (Guidance).
+//
 // One exception: a message from another Claude session is always blocked, even
 // with no daemon. Claude Code would otherwise hand it straight to the session,
 // and the user decides first (D9). It is kept for the list, never dropped.
@@ -31,6 +34,9 @@ func Run(event string, stdin io.Reader, stdout io.Writer, sock string) int {
 	payload, err := io.ReadAll(io.LimitReader(stdin, 8<<20))
 	if err != nil || !json.Valid(payload) {
 		return 0
+	}
+	if event == "SessionStart" && os.Getenv("ORCHESTRA_SESSION") != "" {
+		defer writeGuidance(stdout) // even with no daemon: it only describes commands
 	}
 	if event == "UserPromptSubmit" && os.Getenv("ORCHESTRA_SESSION") != "" {
 		var p proto.HookPayload

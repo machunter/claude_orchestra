@@ -13,7 +13,7 @@ import (
 func msgCfg(ft *fakeTmux, dir string) Config {
 	cfg := crashCfg(ft, dir)
 	cfg.MessageFile, cfg.MessageLog = filepath.Join(dir, "messages.json"), filepath.Join(dir, "messages.jsonl")
-	cfg.MsgRead = "/x/orchestra msg read"
+	cfg.Self = "/x/orchestra"
 	return cfg
 }
 

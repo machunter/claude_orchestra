@@ -46,7 +46,7 @@ type Config struct {
 	QuietAfter   time.Duration     // Working and silent this long: check the pane for an interrupt (F10)
 	ClosedFile   string            // sessions a shutdown or crash closed, for restore; empty keeps them in memory only
 	AuditLog     string            // every approve, deny and override, appended as JSON lines; empty disables
-	MsgRead      string            // command a session reads its messages with
+	Self         string            // how a session runs orchestra (hook.Command)
 	MessageFile  string            // messages not yet read; empty keeps them in memory only
 	MessageLog   string            // every message and what became of it, appended; empty disables
 	InboxFile    string            // messages the shim saved while no daemon answered
@@ -406,7 +406,7 @@ func (s *Server) handle(conn net.Conn) {
 		s.Shutdown()
 	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck, proto.TypeRestore, proto.TypeForget, proto.TypeDecide,
 		proto.TypeReply, proto.TypePick, proto.TypeInterrupt, proto.TypeKill,
-		proto.TypeMsgIn, proto.TypeMsgSend, proto.TypeMsgDrop, proto.TypeMsgRead:
+		proto.TypeMsgIn, proto.TypeMsgSend, proto.TypeMsgDrop, proto.TypeMsgRead, proto.TypePeers, proto.TypeMsgNew:
 		defer conn.Close()
 		var res proto.Result
 		err := s.fromList(msg.Type, conn)
@@ -467,6 +467,10 @@ func (s *Server) command(conn net.Conn, msg proto.Msg, res *proto.Result) error 
 		err = s.Kill(msg.ID)
 	case proto.TypeMsgRead:
 		res.Text, err = s.ReadMessages(s.callerSession(conn, msg.OrchestraID))
+	case proto.TypePeers:
+		res.Peers = s.Peers(s.callerSession(conn, msg.OrchestraID))
+	case proto.TypeMsgNew:
+		res.ID, err = s.NewMessage(s.callerSession(conn, msg.OrchestraID), msg.To, msg.Kind, msg.Text)
 	}
 	return err
 }

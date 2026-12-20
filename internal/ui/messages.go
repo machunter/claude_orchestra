@@ -102,6 +102,9 @@ func (m model) messageRow(msg proto.Message, w int) string {
 	age := ago(m.now.Sub(msg.At))
 	head := cursor + pad("✉", 2) + " " + ansi.Truncate(msg.From+" → "+msg.ToName, max(w/3, 10), "…") + "  "
 	text := "“" + oneLine(msg.Text) + "”"
+	if msg.Kind != "" {
+		text = stDim.Render(pad(msg.Kind, 9)) + text
+	}
 	if msg.Status == proto.MsgQueued {
 		text = stDim.Render("sent, waiting  ") + text
 	}
@@ -116,7 +119,11 @@ func (m model) messageDetail(msg proto.Message, w int) string {
 	var b strings.Builder
 	line := func(str string) { b.WriteString(ansi.Truncate(str, w, "…") + "\n") }
 	line(" ▸ ✉ " + stTitle.Render(msg.From) + " → " + stTitle.Render(msg.ToName))
-	line("   " + stDim.Render(messageStatus(msg)+" · "+ago(m.now.Sub(msg.At))))
+	status := messageStatus(msg) + " · " + ago(m.now.Sub(msg.At))
+	if msg.Kind != "" {
+		status = msg.Kind + " · " + status
+	}
+	line("   " + stDim.Render(status))
 	wrapped := strings.Split(lipgloss.NewStyle().Width(max(w-6, 20)).Render(msg.Text), "\n")
 	if room := max(m.h/2-4, 3); len(wrapped) > room {
 		more := len(wrapped) - room + 1

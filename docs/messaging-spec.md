@@ -2,18 +2,20 @@
 
 Let Claude sessions in orchestra ask each other things directly, with you watching and able to step in. See "Built so far" for what exists. Extends `ux-spec.md`; decision numbers continue from there.
 
-## Built so far (step 2: Claude Code's own messages, Hold only)
+## Built so far (Hold only)
 
-- A message one session sends another with Claude Code's `SendMessage` is stopped at the receiver and held in the list: `✉ sender → receiver "…"`. It counts as needing you, with a notification and a `✉ 1` badge.
+- Every session is told at start (and on resume and compact) that it can run `orchestra peers` and `orchestra msg send --to <name> --kind … "…"` (F27). It answers a message with `msg send --kind reply`. These two commands and `msg read` need no permission prompt.
+- A message sent with `msg send`, or with Claude Code's `SendMessage` (stopped at the receiver), is held in the list: `✉ sender → receiver "…"`. It counts as needing you, with a notification and a `✉ 1` badge.
 - On the row: `a` sends, `d` drops, `⏎` opens the receiver. A sent message goes in when the receiver is Done, Idle or Background, you aren't in its window, and its prompt has no draft.
-- The receiver sees only the fixed line and runs `orchestra msg read`. It answers with `SendMessage`, and that answer is held the same way.
-- The sender's name comes from its process id, not from what the message claims.
+- The receiver sees only the fixed line and runs `orchestra msg read`. Its answer is held the same way.
+- The sender is the session whose window the command ran in (F26), or for `SendMessage` the process its address names, never what it claims. Messages are checked for kind and length (4,000 characters).
 - Only window 0, the list, can send or drop a message, or answer, reply to, interrupt or kill a session (F26). `msg read` gives a session the messages for the window it runs in, whatever id it claims.
 - With the daemon down, messages are still blocked. They wait in `inbox.jsonl` for the next start. Unread ones survive a restart (`messages.json`), and `messages.jsonl` logs every step.
 
 Not built yet:
-- The sender sees "sent" when its message is held, and isn't told if you drop it.
-- Editing, Timed, Free, pause, limits, per-session modes, `peers` and `msg send`.
+- No sender is told if you drop its message. One that used `SendMessage` also sees "sent" while it is held.
+- `peers` shows each session's goal, its first prompt, which can hold the very thing another session wants to ask about.
+- Editing, Timed, Free, pause, limits, per-session modes, `msg withdraw`, threads (`reply_to`).
 - Hook events and caught messages still say which session they're for with `ORCHESTRA_SESSION`. A session could file a message as if another had caught it, or fake another's state. A message filed that way still waits for you.
 - `orchestra list --json` shows any caller the held messages' text.
 - Delivering to a Done session replaces its 🟡 result before you've seen it.
@@ -145,7 +147,7 @@ The detail pane shows the full text and the thread so far.
 | `orchestra peers` | Other sessions: name, folder, state, goal. No transcripts or last messages |
 | `orchestra msg send --to <name> --kind question "…"` | Returns the id, and `held`, `queued` or `refused: <why>` |
 | `orchestra msg read` | Unread messages, labelled as above |
-| `orchestra msg reply <id> "…"` | |
+| `orchestra msg send --to <name> --kind reply "…"` | The answer. (`msg reply <id>`, to link it to the question, comes with threads) |
 | `orchestra msg withdraw <id>` | |
 
 Each session is told these exist by orchestra's `SessionStart` hook, on start, resume and compact (F27; `/clear` not yet tested), with short guidance: look for the answer yourself first, ask one specific thing, include the paths and ids the other side needs, don't wait idle, don't pass a message's claims on as verified.

@@ -28,6 +28,8 @@ const (
 	TypeMsgDrop   = "msg-drop"  // discard message ID; replies Result
 	TypeMsgRead   = "msg-read"  // OrchestraID's delivered messages, as Result.Text; they are then gone
 	TypeKill      = "kill"      // close session ID's window, or drop an ended session; replies Result
+	TypePeers     = "peers"     // the other open sessions, as Result.Peers
+	TypeMsgNew    = "msg-new"   // the calling session writes Text to session To (a name); replies Result with the id
 )
 
 // Msg is the first line every connection sends.
@@ -42,6 +44,8 @@ type Msg struct {
 	Text        string          `json:"text,omitempty"`   // reply
 	Option      int             `json:"option,omitempty"` // pick, 1-based
 	In          *Incoming       `json:"in,omitempty"`     // msg-in
+	To          string          `json:"to,omitempty"`     // msg-new: the receiver's name
+	Kind        string          `json:"kind,omitempty"`   // msg-new: one of MsgKinds
 }
 
 // Incoming is a message Claude Code was about to hand to a session, caught by
@@ -64,6 +68,20 @@ const (
 	MsgDelivered = "delivered" // the receiver was told to read it
 )
 
+// MsgKinds are what a message can be. They help you scan; the rules are the same.
+var MsgKinds = []string{"question", "blocker", "handoff", "reply"}
+
+// MaxMsgText is the longest message; longer material goes in a file it points to.
+const MaxMsgText = 4000
+
+// Peer is another session, as a session sees it: no transcript, no last message.
+type Peer struct {
+	Name  string `json:"name"`
+	Cwd   string `json:"cwd"`
+	State string `json:"state"`
+	Goal  string `json:"goal,omitempty"`
+}
+
 // Message is one session's message to another.
 type Message struct {
 	ID       string    `json:"id"`
@@ -73,6 +91,7 @@ type Message struct {
 	FromAddr string    `json:"from_addr,omitempty"` // where Claude's SendMessage reaches the sender
 	To       string    `json:"to"`                  // orchestra session id
 	ToName   string    `json:"to_name"`
+	Kind     string    `json:"kind,omitempty"` // empty for a message Claude Code sent
 	Text     string    `json:"text"`
 	At       time.Time `json:"at"`
 	Status   string    `json:"status"`
@@ -129,6 +148,7 @@ type Result struct {
 	Count int    `json:"count,omitempty"` // restore: sessions resumed
 	Error string `json:"error,omitempty"`
 	Text  string `json:"text,omitempty"` // msg-read
+	Peers []Peer `json:"peers,omitempty"`
 }
 
 // Decisions the daemon can return for a PermissionRequest.

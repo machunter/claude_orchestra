@@ -52,6 +52,11 @@ type Config struct {
 	InboxFile    string            // messages the shim saved while no daemon answered
 	StateFile    string            // owned sessions, saved as they change and recovered on start; empty disables
 
+	// PeerPID names the process behind a connection, so the list's commands
+	// are taken only from window 0 (F26). Nil turns the checks off (tests).
+	PeerPID   func(net.Conn) (int, error)
+	ParentPID func(int) (int, error) // nil: the system's (ParentPID)
+
 	// Notify shows a desktop notification when sessions start needing you
 	// (nil disables). Calls are batched: at most one per NotifyEvery.
 	Notify      func(title, body string)
@@ -66,6 +71,7 @@ type Tmux interface {
 	Capture(win string) (string, error)
 	CaptureStyled(win string) (string, error)
 	PaneWindows() (map[int]string, error) // process id → window
+	UIWindow() (string, error)            // window 0, the list's
 	Windows() (map[string]bool, error)
 	ServerID() (string, error) // empty: no server
 	KillServer() error
@@ -403,48 +409,9 @@ func (s *Server) handle(conn net.Conn) {
 		proto.TypeMsgIn, proto.TypeMsgSend, proto.TypeMsgDrop, proto.TypeMsgRead:
 		defer conn.Close()
 		var res proto.Result
-		var err error
-		switch msg.Type {
-		case proto.TypeSpawn:
-			if msg.Spawn == nil {
-				err = errors.New("spawn: missing request")
-				break
-			}
-			res.ID, err = s.Spawn(*msg.Spawn)
-		case proto.TypeAttach:
-			err = s.Attach(msg.ID)
-		case proto.TypeAck:
-			err = s.Ack(msg.ID)
-		case proto.TypeRestore:
-			res.Count, err = s.Restore()
-		case proto.TypeForget:
-			err = s.Forget()
-		case proto.TypeDecide:
-			if msg.Decide == nil {
-				err = errors.New("decide: missing decision")
-				break
-			}
-			err = s.Answer(*msg.Decide)
-		case proto.TypeReply:
-			err = s.Reply(msg.ID, msg.Text)
-		case proto.TypePick:
-			err = s.Pick(msg.ID, msg.Option)
-		case proto.TypeInterrupt:
-			err = s.Interrupt(msg.ID)
-		case proto.TypeMsgIn:
-			if msg.In == nil {
-				err = errors.New("msg-in: missing message")
-				break
-			}
-			res.ID, err = s.FileMessage(*msg.In)
-		case proto.TypeMsgSend:
-			err = s.SendHeld(msg.ID)
-		case proto.TypeMsgDrop:
-			err = s.DropMessage(msg.ID)
-		case proto.TypeMsgRead:
-			res.Text, err = s.ReadMessages(msg.OrchestraID)
-		case proto.TypeKill:
-			err = s.Kill(msg.ID)
+		err := s.fromList(msg.Type, conn)
+		if err == nil {
+			err = s.command(conn, msg, &res)
 		}
 		res.OK = err == nil
 		if err != nil {
@@ -454,6 +421,54 @@ func (s *Server) handle(conn net.Conn) {
 	default:
 		conn.Close()
 	}
+}
+
+// command runs one of the request-and-result commands.
+func (s *Server) command(conn net.Conn, msg proto.Msg, res *proto.Result) error {
+	var err error
+	switch msg.Type {
+	case proto.TypeSpawn:
+		if msg.Spawn == nil {
+			err = errors.New("spawn: missing request")
+			break
+		}
+		res.ID, err = s.Spawn(*msg.Spawn)
+	case proto.TypeAttach:
+		err = s.Attach(msg.ID)
+	case proto.TypeAck:
+		err = s.Ack(msg.ID)
+	case proto.TypeRestore:
+		res.Count, err = s.Restore()
+	case proto.TypeForget:
+		err = s.Forget()
+	case proto.TypeDecide:
+		if msg.Decide == nil {
+			err = errors.New("decide: missing decision")
+			break
+		}
+		err = s.Answer(*msg.Decide)
+	case proto.TypeReply:
+		err = s.Reply(msg.ID, msg.Text)
+	case proto.TypePick:
+		err = s.Pick(msg.ID, msg.Option)
+	case proto.TypeInterrupt:
+		err = s.Interrupt(msg.ID)
+	case proto.TypeMsgIn:
+		if msg.In == nil {
+			err = errors.New("msg-in: missing message")
+			break
+		}
+		res.ID, err = s.FileMessage(*msg.In)
+	case proto.TypeMsgSend:
+		err = s.SendHeld(msg.ID)
+	case proto.TypeMsgDrop:
+		err = s.DropMessage(msg.ID)
+	case proto.TypeKill:
+		err = s.Kill(msg.ID)
+	case proto.TypeMsgRead:
+		res.Text, err = s.ReadMessages(s.callerSession(conn, msg.OrchestraID))
+	}
+	return err
 }
 
 func (s *Server) logEvent(msg proto.Msg) {

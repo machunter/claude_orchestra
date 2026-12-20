@@ -88,8 +88,11 @@ func (f *fakeTmux) PaneWindows() (map[int]string, error) {
 			out[1000+int(win[1]-'0')] = win // window @N runs process 100N
 		}
 	}
+	out[1000] = "@0" // the list
 	return out, nil
 }
+
+func (f *fakeTmux) UIWindow() (string, error) { return "@0", nil }
 
 func (f *fakeTmux) Windows() (map[string]bool, error) {
 	f.mu.Lock()

@@ -128,6 +128,7 @@ func runDaemon(args []string) int {
 		MessageFile:     paths.Messages(),
 		MessageLog:      paths.MessageLog(),
 		InboxFile:       hook.InboxFile(paths.Socket()),
+		PeerPID:         daemon.PeerPID,
 		Notify:          notifier(),
 	})
 	fmt.Fprintf(os.Stderr, "orchestra daemon listening on %s\n", paths.Socket())

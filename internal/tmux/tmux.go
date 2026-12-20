@@ -146,6 +146,19 @@ func (d Driver) PaneWindows() (map[int]string, error) {
 	return m, nil
 }
 
+// UIWindow is the id of window 0, where the list runs.
+func (d Driver) UIWindow() (string, error) {
+	out, err := d.R.Run("display-message", "-p", "-t", "="+Session+":0", "#{window_id}")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(id, "@") {
+		return "", fmt.Errorf("tmux display-message: unexpected output %q", id)
+	}
+	return id, nil
+}
+
 // Windows returns the ids of every live window in the orchestra session.
 func (d Driver) Windows() (map[string]bool, error) {
 	out, err := d.R.Run("list-windows", "-t", "="+Session, "-F", "#{window_id}")

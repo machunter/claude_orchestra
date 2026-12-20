@@ -8,12 +8,14 @@ Let Claude sessions in orchestra ask each other things directly, with you watchi
 - On the row: `a` sends, `d` drops, `⏎` opens the receiver. A sent message goes in when the receiver is Done, Idle or Background, you aren't in its window, and its prompt has no draft.
 - The receiver sees only the fixed line and runs `orchestra msg read`. It answers with `SendMessage`, and that answer is held the same way.
 - The sender's name comes from its process id, not from what the message claims.
+- Only window 0, the list, can send or drop a message, or answer, reply to, interrupt or kill a session (F26). `msg read` gives a session the messages for the window it runs in, whatever id it claims.
 - With the daemon down, messages are still blocked. They wait in `inbox.jsonl` for the next start. Unread ones survive a restart (`messages.json`), and `messages.jsonl` logs every step.
 
 Not built yet:
 - The sender sees "sent" when its message is held, and isn't told if you drop it.
 - Editing, Timed, Free, pause, limits, per-session modes, `peers` and `msg send`.
-- Any session can send the daemon the list's commands: release its own message, approve its own request, type into another session (F26). `msg read` trusts `ORCHESTRA_SESSION`.
+- Hook events and caught messages still say which session they're for with `ORCHESTRA_SESSION`. A session could file a message as if another had caught it, or fake another's state. A message filed that way still waits for you.
+- `orchestra list --json` shows any caller the held messages' text.
 - Delivering to a Done session replaces its 🟡 result before you've seen it.
 
 ## Why
@@ -177,7 +179,7 @@ All done, and the design holds: M1 and M2 on 2026-12-19 (F22–F25 in `spike-res
 
 1. ~~Spikes M3 and M5.~~ Done.
 2. ~~Catch Claude Code's own session messages. Useful by itself, since they already work today.~~ Done and verified live on 2.1.353.
-3. Accept the list's commands only from window 0 (F26). Then messages in the daemon, Hold only, starting with telling the sender when you drop its message: `peers`, `msg` commands, held rows, send/edit/drop, the log, limits, pause. Use it for a week.
+3. ~~Accept the list's commands only from window 0 (F26).~~ Done. Then messages in the daemon, Hold only, starting with telling the sender when you drop its message: `peers`, `msg` commands, held rows, send/edit/drop, the log, limits, pause. Use it for a week.
 4. The wider M1 test, then Timed and Free, the mode screen, per-session overrides.
 5. Decide from the log what comes next: broadcast, shared-slot tracking ("who is blocked on whom"), or a coordinator session.
 

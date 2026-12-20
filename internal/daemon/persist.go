@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,7 +19,8 @@ import (
 // A daemon restart (orchestra upgrade) must not lose sessions: Claude keeps
 // running in tmux, only the daemon's memory goes. On exit the daemon saves its
 // owned sessions to StateFile; on start, recover rebuilds them from the tmux
-// windows that still exist, using the saved entries where they match.
+// windows that still exist, using the saved entries where they match. The file is
+// also kept current while running, so sessions survive a crash (see crash.go).
 
 // saved is one owned session in StateFile. State is stored by name, so a new
 // build with reordered states still reads it.
@@ -26,6 +29,8 @@ type saved struct {
 	Name           string          `json:"name"`
 	Goal           string          `json:"goal,omitempty"`
 	Cwd            string          `json:"cwd"`
+	StartCwd       string          `json:"start_cwd,omitempty"`
+	Server         string          `json:"tmux_server,omitempty"`
 	TranscriptPath string          `json:"transcript_path,omitempty"`
 	PermissionMode string          `json:"permission_mode,omitempty"`
 	Model          string          `json:"model,omitempty"`
@@ -55,16 +60,23 @@ func (s *Server) saveState() {
 	if s.cfg.StateFile == "" {
 		return
 	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.Lock()
+	if s.keepFile && !s.closing {
+		s.mu.Unlock()
+		return
+	}
+	now := s.cfg.Now()
 	var list []saved
 	if !s.closing {
 		for _, sess := range s.sessions {
-			if !sess.Owned || sess.State == state.Ended || sess.Window == "" {
+			if !sess.Owned || sess.Window == "" || sess.State == state.Ended && !s.diedRecently(sess.ID, now) {
 				continue
 			}
 			since, _ := json.Marshal(sess.Since)
 			v := saved{
-				ID: sess.ID, Name: sess.Name, Goal: sess.Goal, Cwd: sess.Cwd, TranscriptPath: sess.TranscriptPath,
+				ID: sess.ID, Name: sess.Name, Goal: sess.Goal, Cwd: sess.Cwd, StartCwd: sess.StartCwd, Server: sess.Server, TranscriptPath: sess.TranscriptPath,
 				PermissionMode: sess.PermissionMode, Model: sess.Model, State: sess.State.String(), SinceAt: since,
 				Activity: sess.Activity, LastMessage: sess.LastMessage, Asking: sess.AskingHeuristic, Recent: sess.Recent,
 			}
@@ -77,13 +89,18 @@ func (s *Server) saveState() {
 		}
 	}
 	s.mu.Unlock()
+	slices.SortFunc(list, func(a, b saved) int { return strings.Compare(a.ID, b.ID) })
 	if len(list) == 0 {
+		s.saved = nil
 		if err := os.Remove(s.cfg.StateFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.logf("save state: %v", err)
 		}
 		return
 	}
 	b, err := json.MarshalIndent(list, "", "  ")
+	if err == nil && bytes.Equal(b, s.saved) {
+		return
+	}
 	if err == nil {
 		tmp := s.cfg.StateFile + ".tmp"
 		if err = os.WriteFile(tmp, b, 0o600); err == nil {
@@ -92,7 +109,9 @@ func (s *Server) saveState() {
 	}
 	if err != nil {
 		s.logf("save state: %v", err)
+		return
 	}
+	s.saved = b
 }
 
 func loadState(path string) map[string]saved {
@@ -117,14 +136,20 @@ func loadState(path string) map[string]saved {
 // recover rebuilds owned sessions from orchestra's tmux windows and returns
 // how many it found. Held requests did not survive the restart (their hooks
 // saw the socket close and handed the prompt back to Claude), so they come
-// back as "waiting in session".
+// back as "waiting in session". Saved sessions whose tmux server is gone are
+// offered for restore instead.
 func (s *Server) recover() int {
 	if s.cfg.Tmux == nil {
 		return 0
 	}
 	wins, err := s.cfg.Tmux.SessionWindows()
+	server := ""
+	if err == nil {
+		server, err = s.cfg.Tmux.ServerID()
+	}
 	if err != nil {
 		s.logf("recover: %v", err)
+		s.keepFile = true
 		return 0
 	}
 	old := loadState(s.cfg.StateFile)
@@ -140,7 +165,7 @@ func (s *Server) recover() int {
 			continue // not a Claude window orchestra started
 		}
 		sess := state.Session{ID: id, Owned: true}
-		if v, ok := old[id]; ok {
+		if v, ok := old[id]; ok && v.State != state.Ended.String() {
 			sess = fromSaved(v)
 		} else {
 			sess.State, sess.Since, sess.Activity = state.Idle, now, "reconnected after a restart"
@@ -156,7 +181,10 @@ func (s *Server) recover() int {
 				sess.State, sess.Activity = state.Working, "working (reconnected)"
 			}
 		}
-		sess.Window, sess.LastEventAt = w.ID, now
+		sess.Window, sess.Server, sess.LastEventAt = w.ID, server, now
+		if sess.StartCwd == "" {
+			sess.StartCwd = w.Cwd
+		}
 		if sess.Name == "" {
 			sess.Name = w.Name
 		}
@@ -185,12 +213,13 @@ func (s *Server) recover() int {
 		}
 		n++
 	}
+	s.offerCrashed(old, server, n > 0)
 	return n
 }
 
 func fromSaved(v saved) state.Session {
 	sess := state.Session{
-		ID: v.ID, Name: v.Name, Goal: v.Goal, Cwd: v.Cwd, TranscriptPath: v.TranscriptPath, Owned: true,
+		ID: v.ID, Name: v.Name, Goal: v.Goal, Cwd: v.Cwd, StartCwd: v.StartCwd, Server: v.Server, TranscriptPath: v.TranscriptPath, Owned: true,
 		PermissionMode: v.PermissionMode, Model: v.Model, State: state.Parse(v.State), Activity: v.Activity,
 		LastMessage: v.LastMessage, AskingHeuristic: v.Asking, Recent: v.Recent,
 	}

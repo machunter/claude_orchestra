@@ -71,18 +71,22 @@ func (s *Server) Spawn(req proto.SpawnReq) (string, error) {
 	now := s.cfg.Now()
 	delete(s.removed, id) // resuming a session killed earlier
 	s.sessions[id] = state.Session{
-		ID: id, Name: name, Goal: goal, Cwd: req.Cwd, Owned: true,
+		ID: id, Name: name, Goal: goal, Cwd: req.Cwd, StartCwd: req.Cwd, Owned: true,
 		Model: req.Model, PermissionMode: req.PermissionMode, State: state.Starting, Since: now,
 	}
 	s.mu.Unlock()
 
 	win, err := s.cfg.Tmux.NewWindow(name, req.Cwd, env, argv)
+	server := ""
+	if err == nil {
+		server, _ = s.cfg.Tmux.ServerID()
+	}
 	s.mu.Lock()
 	if err != nil {
 		delete(s.sessions, id)
 	} else {
 		sess := s.sessions[id]
-		sess.Window = win
+		sess.Window, sess.Server = win, server
 		s.sessions[id] = sess
 	}
 	if err == nil {
@@ -93,6 +97,7 @@ func (s *Server) Spawn(req proto.SpawnReq) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	s.saveState()
 	return id, nil
 }
 

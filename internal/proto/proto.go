@@ -80,6 +80,7 @@ type Closed struct {
 	PermissionMode string    `json:"permission_mode,omitempty"`
 	Transcript     string    `json:"transcript,omitempty"` // none: it never got a prompt, so it restarts fresh
 	ClosedAt       time.Time `json:"closed_at"`
+	Crashed        bool      `json:"crashed,omitempty"` // tmux died under it, rather than a shutdown
 }
 
 // Result answers spawn, attach, ack, restore and forget.

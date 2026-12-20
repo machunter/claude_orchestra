@@ -183,6 +183,7 @@ func (s *Server) Kill(id string) error {
 	delete(s.sessions, id)
 	delete(s.quiet, id)
 	delete(s.escAt, id)
+	delete(s.died, id)
 	s.removed[id] = s.cfg.Now()
 	if cancel, ok := s.tailers[id]; ok {
 		cancel()

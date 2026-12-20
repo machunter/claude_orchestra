@@ -139,6 +139,25 @@ func (d Driver) Windows() (map[string]bool, error) {
 	return ws, nil
 }
 
+// ServerID identifies the running tmux server: it changes when the server is
+// restarted. It is empty when no server holds the orchestra session; an error
+// means tmux could not tell.
+func (d Driver) ServerID() (string, error) {
+	out, err := d.R.Run("list-sessions", "-F", "#{session_name}\t#{pid}-#{start_time}")
+	if err != nil {
+		if m := err.Error(); strings.Contains(m, "no server running") || strings.Contains(m, "error connecting") {
+			return "", nil
+		}
+		return "", err
+	}
+	for _, l := range strings.Split(string(out), "\n") {
+		if name, id, ok := strings.Cut(strings.TrimSpace(l), "\t"); ok && name == Session {
+			return id, nil
+		}
+	}
+	return "", nil
+}
+
 // SendKeys presses tmux keys (Enter, Escape, Down, a digit…) in win.
 func (d Driver) SendKeys(win string, keys ...string) error {
 	_, err := d.R.Run(append([]string{"send-keys", "-t", win}, keys...)...)

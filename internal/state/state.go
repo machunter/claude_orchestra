@@ -159,7 +159,9 @@ type Session struct {
 	Name            string
 	Goal            string // first prompt, for owned sessions
 	Window          string // tmux window id, for owned sessions
-	Cwd             string
+	Server          string // the tmux server Window is in; window ids repeat across servers
+	StartCwd        string // folder Claude started in, where restore reopens it
+	Cwd             string // folder it works in now
 	TranscriptPath  string
 	PermissionMode  string
 	Model           string

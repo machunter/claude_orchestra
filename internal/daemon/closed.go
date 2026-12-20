@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"time"
 
 	"orchestra/internal/proto"
 	"orchestra/internal/state"
 )
 
-// loadClosed reads the sessions a previous daemon's shutdown closed.
+// loadClosed reads the sessions a shutdown or crash closed.
 func loadClosed(path string) []proto.Closed {
 	if path == "" {
 		return nil
@@ -55,11 +56,19 @@ func (s *Server) saveClosed() {
 		if !sess.Owned || sess.State == state.Ended {
 			continue
 		}
-		c := proto.Closed{ID: sess.ID, Name: sess.Name, Goal: sess.Goal, Cwd: sess.Cwd,
-			Model: sess.Model, PermissionMode: sess.PermissionMode, Transcript: sess.TranscriptPath, ClosedAt: now}
-		s.closed = append(removeClosed(s.closed, sess.ID), c)
+		s.closed = append(removeClosed(s.closed, sess.ID), closedFrom(sess, now))
 	}
 	_ = s.writeClosed()
+}
+
+// closedFrom is what restore needs to bring sess back.
+func closedFrom(sess state.Session, at time.Time) proto.Closed {
+	cwd := sess.StartCwd
+	if cwd == "" {
+		cwd = sess.Cwd
+	}
+	return proto.Closed{ID: sess.ID, Name: sess.Name, Goal: sess.Goal, Cwd: cwd,
+		Model: sess.Model, PermissionMode: sess.PermissionMode, Transcript: sess.TranscriptPath, ClosedAt: at}
 }
 
 func removeClosed(list []proto.Closed, id string) []proto.Closed {

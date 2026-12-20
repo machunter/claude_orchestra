@@ -759,18 +759,29 @@ func (m model) detailView(w int) string {
 	return b.String()
 }
 
-// closedBanner offers to bring back what the last shutdown closed.
+// closedBanner offers to bring back what the last shutdown or crash closed.
 func (m model) closedBanner(w int) string {
 	c := m.snap.Closed
 	if len(c) == 0 {
 		return ""
 	}
 	names := make([]string, len(c))
+	crashed := 0
 	for i, s := range c {
 		names[i] = s.Name
+		if s.Crashed {
+			crashed++
+		}
+	}
+	how := "closed at last shutdown"
+	switch {
+	case crashed == len(c):
+		how = "cut off by a crash"
+	case crashed > 0:
+		how = "closed by a shutdown or crash"
 	}
 	keys := "  " + stKey.Render("ctrl+r") + " restore  " + stKey.Render("ctrl+x") + " forget"
-	text := fmt.Sprintf(" ↺ %d closed at last shutdown: %s", len(c), strings.Join(names, ", "))
+	text := fmt.Sprintf(" ↺ %d %s: %s", len(c), how, strings.Join(names, ", "))
 	return ansi.Truncate(text, max(w-lipgloss.Width(keys), 10), "…") + keys
 }
 

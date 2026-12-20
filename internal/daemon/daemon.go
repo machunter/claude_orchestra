@@ -44,9 +44,9 @@ type Config struct {
 	UIArgv       []string          // the TUI, run in window 0 if the tmux session is missing
 	TrustAfter   time.Duration     // no hook this long after spawn: look for the trust dialog (F5)
 	QuietAfter   time.Duration     // Working and silent this long: check the pane for an interrupt (F10)
-	ClosedFile   string            // where Shutdown lists the sessions it closed; empty disables restore
+	ClosedFile   string            // sessions a shutdown or crash closed, for restore; empty keeps them in memory only
 	AuditLog     string            // every approve, deny and override, appended as JSON lines; empty disables
-	StateFile    string            // owned sessions, saved on exit and recovered on start; empty disables
+	StateFile    string            // owned sessions, saved as they change and recovered on start; empty disables
 
 	// Notify shows a desktop notification when sessions start needing you
 	// (nil disables). Calls are batched: at most one per NotifyEvery.
@@ -61,6 +61,7 @@ type Tmux interface {
 	SelectWindow(win string) error
 	Capture(win string) (string, error)
 	Windows() (map[string]bool, error)
+	ServerID() (string, error) // empty: no server
 	KillServer() error
 	SessionWindows() ([]tmux.Window, error)
 	Tag(win, id string) error
@@ -139,7 +140,11 @@ type Server struct {
 	log      *os.File
 	ctx      context.Context
 	stop     context.CancelFunc
-	closed   []proto.Closed       // closed by the last shutdown, not yet restored
+	closed   []proto.Closed       // closed by a shutdown or crash, not yet restored
+	died     map[string]time.Time // session → when it ended without the user asking (see crash.go)
+	saveMu   sync.Mutex           // one saveState at a time
+	saved    []byte               // what StateFile holds, to skip writes that change nothing
+	keepFile bool                 // recover could not read tmux: leave StateFile for the next start
 	closing  bool                 // Shutdown closed tmux: no sessions to save
 	escAt    map[string]time.Time // session → last interrupt, to space out Escapes
 	removed  map[string]time.Time // killed sessions: their late hooks are ignored
@@ -168,6 +173,7 @@ func New(cfg Config) *Server {
 		closed:   loadClosed(cfg.ClosedFile),
 		escAt:    map[string]time.Time{},
 		removed:  map[string]time.Time{},
+		died:     map[string]time.Time{},
 		present:  make(chan proto.Snapshot, 1),
 	}
 }
@@ -210,6 +216,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			s.startTail(id, p)
 		}
 	}
+	s.saveState()
 	defer s.saveState() // runs after the accept loop ends: an upgrade's SIGTERM, or Shutdown
 	if s.cfg.EventLog != "" {
 		f, err := os.OpenFile(s.cfg.EventLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -269,6 +276,7 @@ func (s *Server) tick() {
 	if s.cfg.Tmux != nil {
 		s.checkPanes(now)
 	}
+	s.saveState() // a crash gives no warning, so the file is kept current
 }
 
 // Screen text that only shows while Claude is busy (checked on 2.1.346).
@@ -278,6 +286,13 @@ const busyMarker = "esc to interrupt"
 // folder trust dialog (F5) and interrupts before any output (F10).
 func (s *Server) checkPanes(now time.Time) {
 	wins, err := s.cfg.Tmux.Windows()
+	// Asked after Windows: if the server is still the same one, a missing
+	// window really was closed on its own.
+	if server, serr := s.cfg.Tmux.ServerID(); serr != nil {
+		return
+	} else if s.collectCrashed(server, now) {
+		s.broadcast()
+	}
 	type probe struct {
 		id, win string
 		trust   bool
@@ -304,6 +319,7 @@ func (s *Server) checkPanes(now time.Time) {
 	s.mu.Unlock()
 
 	for _, id := range gone {
+		s.noteDeath(id, "", now)
 		s.apply(id, state.Event{Kind: state.SessionEnd, At: now})
 		s.release(id, "", "", true)
 	}
@@ -490,6 +506,9 @@ func (s *Server) handleHook(conn net.Conn, r *bufio.Reader, msg proto.Msg) {
 		}
 		// Apply first, then release held hooks: the state machine must match
 		// the tool call that ran before the released hook's close arrives.
+		if kind == state.SessionEnd {
+			s.noteDeath(id, p.Reason, now)
+		}
 		s.apply(id, e)
 		switch kind {
 		case state.PostTool:

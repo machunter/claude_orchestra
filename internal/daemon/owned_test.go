@@ -24,6 +24,8 @@ type fakeTmux struct {
 	selected string
 	uiCalls  int
 	killed   bool
+	server   string // ServerID; empty = not running
+	servers  int
 	next     int
 	names    map[string]string
 	cwds     map[string]string
@@ -34,7 +36,7 @@ type fakeTmux struct {
 }
 
 func newFakeTmux() *fakeTmux {
-	return &fakeTmux{windows: map[string]bool{}, screens: map[string]string{}, argv: map[string][]string{}, env: map[string]map[string]string{},
+	return &fakeTmux{server: "srv0", windows: map[string]bool{}, screens: map[string]string{}, argv: map[string][]string{}, env: map[string]map[string]string{},
 		names: map[string]string{}, cwds: map[string]string{}, tags: map[string]string{}, options: map[string]string{}}
 }
 
@@ -42,6 +44,10 @@ func (f *fakeTmux) EnsureUI([]string, map[string]string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.uiCalls++
+	if f.server == "" {
+		f.servers++
+		f.server = "srv" + string(rune('0'+f.servers))
+	}
 	return nil
 }
 
@@ -104,8 +110,26 @@ func (f *fakeTmux) KillServer() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.killed = true
-	f.windows = map[string]bool{}
+	f.die()
 	return nil
+}
+
+// die is the tmux server going away; f.mu must be held. Window ids start over.
+func (f *fakeTmux) die() {
+	f.windows, f.tags = map[string]bool{}, map[string]string{}
+	f.server, f.next = "", 0
+}
+
+func (f *fakeTmux) crash() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.die()
+}
+
+func (f *fakeTmux) ServerID() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.server, nil
 }
 
 func (f *fakeTmux) SendKeys(win string, keys ...string) error {

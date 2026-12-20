@@ -102,7 +102,7 @@ allow = ["git push*"]   # sandbox repos: push without attaching
 | `!` | Risky override (typed confirmation) |
 | `q` | Detach; everything keeps running, `orchestra` brings the list back |
 | `Q` | Shut down orchestra and close every session (see "Shutdown and restore") |
-| `ctrl-r` / `ctrl-x` | Restore / forget the sessions the last shutdown closed (only while the banner shows) |
+| `ctrl-r` / `ctrl-x` | Restore / forget the sessions a shutdown or crash closed (only while the banner shows) |
 
 ## New-session wizard (`n`)
 
@@ -120,6 +120,8 @@ allow = ["git push*"]   # sandbox repos: push without attaching
 - **Not from inside.** `orchestra shutdown` run from a terminal inside orchestra (an owned session, or its tmux) would close itself, so it refuses without `--force` and points to `Q`.
 - **Nothing is lost.** Before closing, the daemon saves the open owned sessions (name, goal, folder, model, mode, transcript) to `closed.json`. The next list shows a banner: `↺ 3 closed at last shutdown: api-auth, docs, … ctrl-r restore · ctrl-x forget`. `orchestra restore [--forget]` does the same from the CLI. The CLI shutdown also prints each `claude --resume <id>`.
 - Restore uses `claude --resume <id>`, keeping the id. A session with no transcript never got a prompt and cannot be resumed, so it starts fresh with the same name and settings. A session that fails to restore (its folder is gone, for example) stays on the list. An unrestored list survives later shutdowns, which add to it.
+- Restore runs in the folder the session *started* in, not one it later moved to.
+- **A crash is offered the same way.** The daemon keeps `sessions.json` current (checked every 2 s), and each session records which tmux server it runs in. If that server is gone or replaced (a reboot, a kill), its sessions go on the same list, with the banner `↺ 6 cut off by a crash: …`. This works whether the daemon survived or died too. A session you exited, or whose window closed while the server kept running, is not offered.
 
 ## Upgrading without losing sessions
 

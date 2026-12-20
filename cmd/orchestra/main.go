@@ -32,7 +32,7 @@ const usage = `orchestra — one place to manage many Claude Code sessions
   orchestra daemon [--approval-timeout 10m]   run the background service
   orchestra ui                                the session list itself (runs in tmux window 0)
   orchestra shutdown [--force]                close every session and stop orchestra
-  orchestra restore [--forget]                reopen the sessions the last shutdown closed
+  orchestra restore [--forget]                reopen the sessions a shutdown or crash closed
   orchestra upgrade                           switch to this binary; sessions keep running
   orchestra hook <Event>                      hook shim (Claude Code runs this)
   orchestra list [--watch]                    show sessions, most urgent first

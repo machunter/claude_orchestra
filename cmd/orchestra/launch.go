@@ -254,7 +254,7 @@ func runShutdown(args []string) int {
 	return 0
 }
 
-// runRestore reopens the sessions the last shutdown closed (or forgets them).
+// runRestore reopens the sessions a shutdown or crash closed (or forgets them).
 func runRestore(args []string) int {
 	fs := flag.NewFlagSet("restore", flag.ExitOnError)
 	forget := fs.Bool("forget", false, "drop the list instead; transcripts stay for claude --resume")

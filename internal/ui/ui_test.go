@@ -232,6 +232,11 @@ func TestClosedBannerOffersRestore(t *testing.T) {
 	if !strings.Contains(v, "2 closed at last shutdown: old-auth, old-docs") || !strings.Contains(v, "restore") {
 		t.Fatalf("no banner:\n%s", v)
 	}
+	crash := sample()
+	crash.Closed = []proto.Closed{{ID: "c1", Name: "old-auth", Crashed: true}}
+	if next, _ := m.Update(snapMsg(crash)); !strings.Contains(next.(model).View(), "1 cut off by a crash: old-auth") {
+		t.Fatal("no crash banner")
+	}
 	if n := strings.Count(v, "\n"); n >= 30 {
 		t.Fatalf("banner pushed the view past the window: %d lines", n)
 	}

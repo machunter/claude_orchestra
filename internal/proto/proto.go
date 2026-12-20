@@ -23,6 +23,10 @@ const (
 	TypeReply     = "reply"     // type Text into session ID's prompt and press Enter; replies Result
 	TypePick      = "pick"      // choose Option (1-based) in session ID's question; replies Result
 	TypeInterrupt = "interrupt" // press Escape in session ID; replies Result
+	TypeMsgIn     = "msg-in"    // from the hook shim: a message another session sent to OrchestraID; replies Result
+	TypeMsgSend   = "msg-send"  // deliver held message ID; replies Result
+	TypeMsgDrop   = "msg-drop"  // discard message ID; replies Result
+	TypeMsgRead   = "msg-read"  // OrchestraID's delivered messages, as Result.Text; they are then gone
 	TypeKill      = "kill"      // close session ID's window, or drop an ended session; replies Result
 )
 
@@ -37,6 +41,41 @@ type Msg struct {
 	Decide      *Decision       `json:"decide,omitempty"`
 	Text        string          `json:"text,omitempty"`   // reply
 	Option      int             `json:"option,omitempty"` // pick, 1-based
+	In          *Incoming       `json:"in,omitempty"`     // msg-in
+}
+
+// Incoming is a message Claude Code was about to hand to a session, caught by
+// the hook shim. Key makes filing it twice harmless.
+type Incoming struct {
+	Key    string    `json:"key"`
+	To     string    `json:"to"` // orchestra session id
+	Prompt string    `json:"prompt"`
+	At     time.Time `json:"at"`
+}
+
+// CrossSessionTag starts a prompt that is really a message from another Claude
+// session on this machine (F22).
+const CrossSessionTag = "<cross-session-message"
+
+// Message statuses.
+const (
+	MsgHeld      = "held"      // waiting for you
+	MsgQueued    = "queued"    // you sent it; waiting for the receiver to be between turns
+	MsgDelivered = "delivered" // the receiver was told to read it
+)
+
+// Message is one session's message to another.
+type Message struct {
+	ID       string    `json:"id"`
+	Key      string    `json:"key,omitempty"`
+	From     string    `json:"from"`                // name to show
+	FromID   string    `json:"from_id,omitempty"`   // orchestra session, if it is one
+	FromAddr string    `json:"from_addr,omitempty"` // where Claude's SendMessage reaches the sender
+	To       string    `json:"to"`                  // orchestra session id
+	ToName   string    `json:"to_name"`
+	Text     string    `json:"text"`
+	At       time.Time `json:"at"`
+	Status   string    `json:"status"`
 }
 
 // Behaviors and scopes of a Decision.
@@ -89,6 +128,7 @@ type Result struct {
 	ID    string `json:"id,omitempty"`
 	Count int    `json:"count,omitempty"` // restore: sessions resumed
 	Error string `json:"error,omitempty"`
+	Text  string `json:"text,omitempty"` // msg-read
 }
 
 // Decisions the daemon can return for a PermissionRequest.
@@ -181,7 +221,8 @@ type Snapshot struct {
 	Type     string        `json:"type"` // "snapshot"
 	At       time.Time     `json:"at"`
 	Sessions []SessionView `json:"sessions"`
-	Closed   []Closed      `json:"closed,omitempty"` // closed by the last shutdown, not yet restored
+	Closed   []Closed      `json:"closed,omitempty"`   // closed by the last shutdown, not yet restored
+	Messages []Message     `json:"messages,omitempty"` // held or queued, oldest first
 }
 
 // IsQuestion reports whether the item asks the user to pick an option

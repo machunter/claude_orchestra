@@ -34,6 +34,7 @@ const usage = `orchestra — one place to manage many Claude Code sessions
   orchestra shutdown [--force]                close every session and stop orchestra
   orchestra restore [--forget]                reopen the sessions a shutdown or crash closed
   orchestra upgrade                           switch to this binary; sessions keep running
+  orchestra msg read                          (inside a session) read messages from other sessions
   orchestra hook <Event>                      hook shim (Claude Code runs this)
   orchestra list [--watch]                    show sessions, most urgent first
   orchestra hooks-json                        print --settings JSON with orchestra's hooks
@@ -62,6 +63,8 @@ func main() {
 			event = os.Args[2]
 		}
 		os.Exit(hook.Run(event, os.Stdin, os.Stdout, paths.Socket()))
+	case "msg":
+		os.Exit(runMsg(os.Args[2:]))
 	case "daemon":
 		os.Exit(runDaemon(os.Args[2:]))
 	case "list":
@@ -121,6 +124,10 @@ func runDaemon(args []string) int {
 		ClosedFile:      paths.Closed(),
 		AuditLog:        paths.AuditLog(),
 		StateFile:       paths.State(),
+		MsgRead:         daemon.MsgReadCommand(exe),
+		MessageFile:     paths.Messages(),
+		MessageLog:      paths.MessageLog(),
+		InboxFile:       hook.InboxFile(paths.Socket()),
 		Notify:          notifier(),
 	})
 	fmt.Fprintf(os.Stderr, "orchestra daemon listening on %s\n", paths.Socket())
@@ -231,6 +238,32 @@ func printSnapshot(w io.Writer, snap proto.Snapshot) {
 	if len(snap.Sessions) == 0 {
 		fmt.Fprintln(w, "  (no sessions yet)")
 	}
+}
+
+// runMsg is what a session runs to read its messages.
+func runMsg(args []string) int {
+	if len(args) != 1 || args[0] != "read" {
+		fmt.Fprintln(os.Stderr, "usage: orchestra msg read")
+		return 2
+	}
+	conn, err := net.DialTimeout("unix", paths.Socket(), time.Second)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra: daemon not running")
+		return 1
+	}
+	defer conn.Close()
+	_ = json.NewEncoder(conn).Encode(proto.Msg{Type: proto.TypeMsgRead, OrchestraID: os.Getenv("ORCHESTRA_SESSION")})
+	var res proto.Result
+	if err := json.NewDecoder(conn).Decode(&res); err != nil {
+		fmt.Fprintln(os.Stderr, "orchestra:", err)
+		return 1
+	}
+	if !res.OK {
+		fmt.Fprintln(os.Stderr, "orchestra:", res.Error)
+		return 1
+	}
+	fmt.Print(res.Text)
+	return 0
 }
 
 func runHooksJSON(args []string) int {

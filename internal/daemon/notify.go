@@ -20,6 +20,7 @@ var glyphs = map[string]string{
 type alert struct {
 	session, name, window, text string
 	blocked                     bool
+	message                     bool // held, from one session to another
 }
 
 // presenter turns snapshots into what you see outside the list: the tmux
@@ -131,6 +132,15 @@ func alerts(snap proto.Snapshot, seen map[string]string) []alert {
 		}
 		out = append(out, alert{session: v.ID, name: v.Name, window: v.Window, text: alertText(v), blocked: v.State == "blocked"})
 	}
+	for _, m := range snap.Messages {
+		id := "msg:" + m.ID
+		live[id] = true
+		if m.Status != proto.MsgHeld || seen[id] != "" {
+			continue
+		}
+		seen[id] = m.Status
+		out = append(out, alert{session: id, name: m.From + " → " + m.ToName, text: oneLine(m.Text), message: true})
+	}
 	for id := range seen {
 		if !live[id] {
 			delete(seen, id)
@@ -196,25 +206,31 @@ func mergeAlerts(queue, fresh []alert) []alert {
 	return queue
 }
 
+func (a alert) glyph() string {
+	switch {
+	case a.message:
+		return "✉"
+	case a.blocked:
+		return glyphs["blocked"]
+	}
+	return glyphs["asking"]
+}
+
 // notification words a batch: one session in full, several by name.
 func notification(q []alert) (title, body string) {
 	if len(q) == 1 {
 		a := q[0]
-		g := glyphs["asking"]
-		if a.blocked {
-			g = glyphs["blocked"]
-		}
-		return "orchestra · " + a.name, g + " " + a.text
+		return "orchestra · " + a.name, a.glyph() + " " + a.text
 	}
 	names := make([]string, len(q))
+	what := "sessions"
 	for i, a := range q {
-		g := glyphs["asking"]
-		if a.blocked {
-			g = glyphs["blocked"]
+		if a.message {
+			what = "things"
 		}
-		names[i] = g + " " + a.name
+		names[i] = a.glyph() + " " + a.name
 	}
-	return fmt.Sprintf("orchestra · %d sessions need you", len(q)), strings.Join(names, "  ")
+	return fmt.Sprintf("orchestra · %d %s need you", len(q), what), strings.Join(names, "  ")
 }
 
 // badgeText counts what needs you, for the tmux status line: "🔴1 🟠2 🟡1 ".
@@ -228,6 +244,15 @@ func badgeText(snap proto.Snapshot) string {
 		if n[st] > 0 {
 			fmt.Fprintf(&b, "%s%d ", glyphs[st], n[st])
 		}
+	}
+	held := 0
+	for _, m := range snap.Messages {
+		if m.Status == proto.MsgHeld {
+			held++
+		}
+	}
+	if held > 0 {
+		fmt.Fprintf(&b, "✉ %d ", held)
 	}
 	return b.String()
 }

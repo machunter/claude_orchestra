@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -121,6 +122,28 @@ func (d Driver) KillServer() error {
 func (d Driver) Capture(win string) (string, error) {
 	out, err := d.R.Run("capture-pane", "-p", "-t", win)
 	return string(out), err
+}
+
+// CaptureStyled is Capture with the colour and style codes kept.
+func (d Driver) CaptureStyled(win string) (string, error) {
+	out, err := d.R.Run("capture-pane", "-e", "-p", "-t", win)
+	return string(out), err
+}
+
+// PaneWindows maps the process each window started to that window.
+func (d Driver) PaneWindows() (map[int]string, error) {
+	out, err := d.R.Run("list-panes", "-s", "-t", "="+Session, "-F", "#{pane_pid} #{window_id}")
+	if err != nil {
+		return nil, err
+	}
+	m := map[int]string{}
+	for _, l := range strings.Split(string(out), "\n") {
+		pid, win, ok := strings.Cut(strings.TrimSpace(l), " ")
+		if n, err := strconv.Atoi(pid); ok && err == nil {
+			m[n] = win
+		}
+	}
+	return m, nil
 }
 
 // Windows returns the ids of every live window in the orchestra session.

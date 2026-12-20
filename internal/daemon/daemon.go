@@ -46,6 +46,10 @@ type Config struct {
 	QuietAfter   time.Duration     // Working and silent this long: check the pane for an interrupt (F10)
 	ClosedFile   string            // sessions a shutdown or crash closed, for restore; empty keeps them in memory only
 	AuditLog     string            // every approve, deny and override, appended as JSON lines; empty disables
+	MsgRead      string            // command a session reads its messages with
+	MessageFile  string            // messages not yet read; empty keeps them in memory only
+	MessageLog   string            // every message and what became of it, appended; empty disables
+	InboxFile    string            // messages the shim saved while no daemon answered
 	StateFile    string            // owned sessions, saved as they change and recovered on start; empty disables
 
 	// Notify shows a desktop notification when sessions start needing you
@@ -60,6 +64,8 @@ type Tmux interface {
 	NewWindow(name, cwd string, env map[string]string, argv []string) (string, error)
 	SelectWindow(win string) error
 	Capture(win string) (string, error)
+	CaptureStyled(win string) (string, error)
+	PaneWindows() (map[int]string, error) // process id → window
 	Windows() (map[string]bool, error)
 	ServerID() (string, error) // empty: no server
 	KillServer() error
@@ -144,6 +150,9 @@ type Server struct {
 	died     map[string]time.Time // session → when it ended without the user asking (see crash.go)
 	saveMu   sync.Mutex           // one saveState at a time
 	saved    []byte               // what StateFile holds, to skip writes that change nothing
+	messages []proto.Message      // held, queued or delivered but unread; oldest first
+	nextMsg  int
+	sendMu   sync.Mutex           // one round of deliveries at a time
 	keepFile bool                 // recover could not read tmux: leave StateFile for the next start
 	closing  bool                 // Shutdown closed tmux: no sessions to save
 	escAt    map[string]time.Time // session → last interrupt, to space out Escapes
@@ -204,6 +213,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	ctx, s.stop = context.WithCancel(ctx)
 	defer s.stop()
 	s.ctx = ctx
+	s.loadMessages()
 	if n := s.recover(); n > 0 {
 		s.logf("recovered %d session(s) from tmux", n)
 		s.mu.Lock()
@@ -276,6 +286,8 @@ func (s *Server) tick() {
 	if s.cfg.Tmux != nil {
 		s.checkPanes(now)
 	}
+	s.collectInbox()
+	s.deliver()
 	s.saveState() // a crash gives no warning, so the file is kept current
 }
 
@@ -387,7 +399,8 @@ func (s *Server) handle(conn net.Conn) {
 		conn.Close()
 		s.Shutdown()
 	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck, proto.TypeRestore, proto.TypeForget, proto.TypeDecide,
-		proto.TypeReply, proto.TypePick, proto.TypeInterrupt, proto.TypeKill:
+		proto.TypeReply, proto.TypePick, proto.TypeInterrupt, proto.TypeKill,
+		proto.TypeMsgIn, proto.TypeMsgSend, proto.TypeMsgDrop, proto.TypeMsgRead:
 		defer conn.Close()
 		var res proto.Result
 		var err error
@@ -418,6 +431,18 @@ func (s *Server) handle(conn net.Conn) {
 			err = s.Pick(msg.ID, msg.Option)
 		case proto.TypeInterrupt:
 			err = s.Interrupt(msg.ID)
+		case proto.TypeMsgIn:
+			if msg.In == nil {
+				err = errors.New("msg-in: missing message")
+				break
+			}
+			res.ID, err = s.FileMessage(*msg.In)
+		case proto.TypeMsgSend:
+			err = s.SendHeld(msg.ID)
+		case proto.TypeMsgDrop:
+			err = s.DropMessage(msg.ID)
+		case proto.TypeMsgRead:
+			res.Text, err = s.ReadMessages(msg.OrchestraID)
 		case proto.TypeKill:
 			err = s.Kill(msg.ID)
 		}
@@ -686,6 +711,11 @@ func (s *Server) Snapshot() proto.Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snap := proto.Snapshot{Type: "snapshot", At: s.cfg.Now(), Sessions: []proto.SessionView{}, Closed: slices.Clone(s.closed)}
+	for _, m := range s.messages {
+		if m.Status != proto.MsgDelivered {
+			snap.Messages = append(snap.Messages, m)
+		}
+	}
 	list := make([]state.Session, 0, len(s.sessions))
 	for _, sess := range s.sessions {
 		list = append(list, sess)

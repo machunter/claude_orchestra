@@ -1,6 +1,20 @@
 # Session messaging — spec (v0.1, draft)
 
-Let Claude sessions in orchestra ask each other things directly, with you watching and able to step in. Nothing here is built yet; the two riskiest assumptions are tested. Extends `ux-spec.md`; decision numbers continue from there.
+Let Claude sessions in orchestra ask each other things directly, with you watching and able to step in. See "Built so far" for what exists. Extends `ux-spec.md`; decision numbers continue from there.
+
+## Built so far (step 2: Claude Code's own messages, Hold only)
+
+- A message one session sends another with Claude Code's `SendMessage` is stopped at the receiver and held in the list: `✉ sender → receiver "…"`. It counts as needing you, with a notification and a `✉ 1` badge.
+- On the row: `a` sends, `d` drops, `⏎` opens the receiver. A sent message goes in when the receiver is Done, Idle or Background, you aren't in its window, and its prompt has no draft.
+- The receiver sees only the fixed line and runs `orchestra msg read`. It answers with `SendMessage`, and that answer is held the same way.
+- The sender's name comes from its process id, not from what the message claims.
+- With the daemon down, messages are still blocked. They wait in `inbox.jsonl` for the next start. Unread ones survive a restart (`messages.json`), and `messages.jsonl` logs every step.
+
+Not built yet:
+- The sender sees "sent" when its message is held, and isn't told if you drop it.
+- Editing, Timed, Free, pause, limits, per-session modes, `peers` and `msg send`.
+- A session that went looking for the daemon's socket could release its own message (M3).
+- Delivering to a Done session replaces its 🟡 result before you've seen it.
 
 ## Why
 
@@ -156,13 +170,13 @@ M1 and M2 are done (2026-12-19) and the design holds; see F22–F25 in `spike-re
 | ~~M1~~ | Does the typed line plus `msg read` work reliably, and does Claude treat the output as coming from another session? Test with a message that tries to authorize a push | Yes in 12 of 12 runs. Widen the test before Timed and Free |
 | ~~M2~~ | Can orchestra's hooks see and block Claude Code's built-in session messaging? | Yes, at the receiver |
 | M3 | Can the daemon tell that a call comes from inside a session without trusting environment variables? | Sessions must not release their own messages |
-| M4 | Can unsent text in Claude's prompt be detected from the screen? | Avoids mixing with your typing |
+| ~~M4~~ | Can unsent text in Claude's prompt be detected from the screen? | Yes: Claude's own suggestions are dim, typed text isn't |
 | M5 | Can a hook tell each session about the commands at startup? | Otherwise sessions won't use them |
 
 ## Build order
 
-1. Spikes M3–M5.
-2. Catch Claude Code's own session messages. Useful by itself, since they already work today.
+1. Spikes M3 and M5.
+2. ~~Catch Claude Code's own session messages. Useful by itself, since they already work today.~~ Done and verified live on 2.1.353.
 3. Messages in the daemon, Hold only: `peers`, `msg` commands, held rows, send/edit/drop, the log, limits, pause. Use it for a week.
 4. The wider M1 test, then Timed and Free, the mode screen, per-session overrides.
 5. Decide from the log what comes next: broadcast, shared-slot tracking ("who is blocked on whom"), or a coordinator session.

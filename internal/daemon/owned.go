@@ -221,6 +221,8 @@ func HookSettings(exe string, approvalTimeout time.Duration) []byte {
 		}
 		hooks[ev] = []any{map[string]any{"hooks": []any{h}}}
 	}
-	out, _ := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
+	// Reading messages the user already let through needs no second approval.
+	allow := map[string]any{"allow": []string{"Bash(" + MsgReadCommand(exe) + ")"}}
+	out, _ := json.MarshalIndent(map[string]any{"hooks": hooks, "permissions": allow}, "", "  ")
 	return append(out, '\n')
 }

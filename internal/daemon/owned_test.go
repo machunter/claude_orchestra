@@ -77,6 +77,20 @@ func (f *fakeTmux) Capture(win string) (string, error) {
 	return f.screens[win], nil
 }
 
+func (f *fakeTmux) CaptureStyled(win string) (string, error) { return f.Capture(win) }
+
+func (f *fakeTmux) PaneWindows() (map[int]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[int]string{}
+	for win, alive := range f.windows {
+		if alive {
+			out[1000+int(win[1]-'0')] = win // window @N runs process 100N
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeTmux) Windows() (map[string]bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

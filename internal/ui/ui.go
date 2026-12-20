@@ -149,8 +149,8 @@ func (m model) Init() tea.Cmd { return tick() }
 func (m model) sessions() []proto.SessionView { return m.snap.Sessions }
 
 func (m model) index() int {
-	for i, s := range m.sessions() {
-		if s.ID == m.sel {
+	for i, e := range m.entries() {
+		if e.id == m.sel {
 			return i
 		}
 	}
@@ -158,8 +158,10 @@ func (m model) index() int {
 }
 
 func (m model) selected() (proto.SessionView, bool) {
-	if i := m.index(); i >= 0 {
-		return m.sessions()[i], true
+	for _, s := range m.sessions() {
+		if s.ID == m.sel {
+			return s, true
+		}
 	}
 	return proto.SessionView{}, false
 }
@@ -180,8 +182,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus("reconnected to daemon", false)
 		}
 		m.connected, m.everConn = true, true
-		if m.index() < 0 && len(m.sessions()) > 0 {
-			m.sel = m.sessions()[0].ID
+		if list := m.entries(); m.index() < 0 && len(list) > 0 {
+			m.sel = list[0].id
 		}
 		return m, nil
 	case downMsg:
@@ -254,7 +256,7 @@ func (m model) handleResult(r resultMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "decide":
 		return m.afterDecide(r.id), nil
-	case "reply", "pick", "interrupt", "kill":
+	case "reply", "pick", "interrupt", "kill", "send", "drop":
 		m.setStatus(m.pendingLabel, false)
 		m.pendingLabel = ""
 	case "restore":
@@ -311,13 +313,16 @@ func withoutTMUX(env []string) []string {
 }
 
 func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if next, cmd, ok := m.messageKey(k.String()); ok {
+		return next, cmd
+	}
 	if next, cmd, ok := m.approvalKey(k.String()); ok {
 		return next, cmd
 	}
 	if next, cmd, ok := m.actionKey(k.String()); ok {
 		return next, cmd
 	}
-	list := m.sessions()
+	list := m.entries()
 	i := m.index()
 	switch k.String() {
 	case "ctrl+c":
@@ -343,19 +348,19 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "j", "down":
 		if i+1 < len(list) {
-			m.sel = list[i+1].ID
+			m.sel = list[i+1].id
 		}
 	case "k", "up":
 		if i > 0 {
-			m.sel = list[i-1].ID
+			m.sel = list[i-1].id
 		}
 	case "g", "home":
 		if len(list) > 0 {
-			m.sel = list[0].ID
+			m.sel = list[0].id
 		}
 	case "G", "end":
 		if len(list) > 0 {
-			m.sel = list[len(list)-1].ID
+			m.sel = list[len(list)-1].id
 		}
 	case "tab", "shift+tab":
 		step := 1
@@ -393,13 +398,14 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// nextNeedy finds the next session (wrapping) that needs the user: Blocked, Asking or Done.
-func nextNeedy(list []proto.SessionView, from, step int) (string, bool) {
+// nextNeedy finds the next row (wrapping) that needs the user: a Blocked, Asking
+// or Done session, or a held message.
+func nextNeedy(list []entry, from, step int) (string, bool) {
 	n := len(list)
 	for k := 1; k <= n; k++ {
 		j := ((from+step*k)%n + n) % n
-		if needy(list[j].State) {
-			return list[j].ID, true
+		if list[j].needy() {
+			return list[j].id, true
 		}
 	}
 	return "", false
@@ -551,6 +557,11 @@ func (m model) View() string {
 			need++
 		}
 	}
+	for _, msg := range m.snap.Messages {
+		if msg.Status == proto.MsgHeld {
+			need++
+		}
+	}
 	right := fmt.Sprintf("%d sessions · %d need you", len(m.sessions()), need)
 	if !m.connected {
 		right = stErr.Render("daemon not running — retrying")
@@ -570,7 +581,7 @@ func (m model) View() string {
 		b.WriteString(banner + "\n")
 		listH = max(listH-1, 3)
 	}
-	list := m.sessions()
+	list := m.entries()
 	if len(list) == 0 {
 		msg := "  No sessions yet. Press n to start one."
 		if !m.connected && !m.everConn {
@@ -584,7 +595,11 @@ func (m model) View() string {
 		first = i - listH + 1
 	}
 	for i := first; i < len(list) && i < first+listH; i++ {
-		b.WriteString(m.row(list[i], w) + "\n")
+		if list[i].msg != nil {
+			b.WriteString(m.messageRow(*list[i].msg, w) + "\n")
+		} else {
+			b.WriteString(m.row(*list[i].session, w) + "\n")
+		}
 	}
 	for n := min(len(list)-first, listH); n < listH && len(list) > 0; n++ {
 		b.WriteString("\n")
@@ -669,6 +684,9 @@ func rowActivity(s proto.SessionView) string {
 }
 
 func (m model) detailView(w int) string {
+	if msg, ok := m.selectedMessage(); ok {
+		return m.messageDetail(msg, w)
+	}
 	s, ok := m.selected()
 	if !ok {
 		return "\n"

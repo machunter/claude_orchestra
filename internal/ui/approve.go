@@ -166,7 +166,7 @@ func (m model) afterDecide(id string) model {
 	if held > 1 {
 		return m
 	}
-	list := m.sessions()
+	list := m.entries()
 	if next, ok := nextNeedy(list, m.index(), 1); ok && next != id {
 		m.sel = next
 	}
@@ -189,6 +189,9 @@ func (m model) askView(w int) string {
 
 // keyHints are the footer's keys for what is selected.
 func (m model) keyHints() []string {
+	if msg, ok := m.selectedMessage(); ok {
+		return messageHints(msg)
+	}
 	if _, p, ok := m.actionable(); ok {
 		if p.Risky {
 			return []string{"⏎ attach to approve", "d deny", "! override", "x stop", "tab next", "j/k move"}

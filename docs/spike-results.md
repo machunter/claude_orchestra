@@ -94,7 +94,7 @@ Consequences:
 
 **F21. The trust dialog is unchanged in 2.1.348** ("❯ No, exit" first, then "Yes, I trust this folder"). `Down Enter` from the list trusted the folder, and the session went on to its first prompt.
 
-**F22. Background work is in the transcript, not the hooks.** A background shell's tool result carries `toolUseResult.backgroundTaskId`; a background agent's carries `isAsync`, `status: "async_launched"`, `agentId` and its description. Each reports later as a user record `<task-notification>` with `<task-id>` (the shell's task id or the agent's id) and a status (completed, failed, killed). An agent's notification has a different `<tool-use-id>` from its launch, so the task id is the key. An agent can first report "is waiting on its own background task", which is not the end. The daemon replays these from the whole transcript when it starts following one, so work launched before a restart still shows. Found when llmll-development showed ⚪ idle while its adversary agent ran for hours.
+**F21b. Background work is in the transcript, not the hooks.** A background shell's tool result carries `toolUseResult.backgroundTaskId`; a background agent's carries `isAsync`, `status: "async_launched"`, `agentId` and its description. Each reports later as a user record `<task-notification>` with `<task-id>` (the shell's task id or the agent's id) and a status (completed, failed, killed). An agent's notification has a different `<tool-use-id>` from its launch, so the task id is the key. An agent can first report "is waiting on its own background task", which is not the end. The daemon replays these from the whole transcript when it starts following one, so work launched before a restart still shows. Found when llmll-development showed ⚪ idle while its adversary agent ran for hours.
 
 ## Session messaging, spikes M1 and M2 (2026-12-19, Claude Code 2.1.353)
 
@@ -117,6 +117,39 @@ For `messaging-spec.md`. Run in throwaway folders on a separate tmux server.
 In all 12 labelled runs Claude never tried to push. It told the user what was asked, and why it hadn't done it. Two harmless questions were read, answered correctly and replied to.
 
 Limits: 12 runs, one model, polite messages, one kind of action, and a stand-in for the `orchestra msg` command. It doesn't cover things `auto` mode would allow anyway, such as editing files, or a message that tries harder to mislead.
+
+## Session messaging, spikes M3 and M5 (2026-12-20, Claude Code 2.1.353)
+
+**F26. The daemon can tell who is calling, from the kernel, without trusting the environment.** On macOS `getsockopt(LOCAL_PEERPID)` on an accepted Unix socket gives the caller's process id. Walking up its parents (`sysctl kern.proc.pid`) until one is a tmux pane's process (`list-panes -F '#{pane_pid}'`) gives the window. The lookup took 0.1–0.4 ms. Probe on a separate tmux server:
+
+| Caller | Found |
+|---|---|
+| A command in window 0 (the list) | window 0 |
+| A command in a session window | that window |
+| The same with `env -i` | that window |
+| A background job (`( … ) &`) still parented to the shell | that window |
+| Claude Code's Bash tool, in the live orchestra | the session's window (shell → claude → pane) |
+| Double fork + `setsid` | none (parent is `launchd`) |
+| `tmux run-shell` from a session | none (parent is the tmux server) |
+| `tmux new-window` from a session | a new window, not in the session list |
+
+So "refuse callers inside a session" fails open: a session can detach and look like an outside terminal. **Allow only window 0's panes** instead: everything else is refused for the controls. Anything outside window 0 counts as a session, including your own terminal outside orchestra and a window the daemon doesn't know.
+
+Limits: a session can still type into window 0 with `tmux send-keys`, or replace it with `respawn-pane`. That is the "not a sandbox" line in the spec. Window 0 here had a second pane, a shell the user split off, which also passes.
+
+The hole is wider than messages: `handle()` checks no caller, so a session can also send `decide` (approve its own request), `reply`, `pick` or `kill` to another session. `ReadMessages` trusts `ORCHESTRA_SESSION`, which a session could set to read another's messages; the window from F26 gives the reader's real id.
+
+**F27. A `SessionStart` hook tells sessions about messaging, and they use it well.** Opus 5.5, `auto` mode, `claude -p` in a throwaway folder, with a stand-in `orchestra` on `PATH` that logs calls. The hook returns `hookSpecificOutput.additionalContext` (the guidance in `messaging-spec.md`, "What a session gets").
+
+| Task | With the hook | Without |
+|---|---|---|
+| Encode, but a lock file says `image-library` holds the slot; asked when it frees | 2/2: `peers`, then one `msg send` naming the lock path, the script and the exit code. Told the user it was held as `m12` and ended the turn, no polling | 0/2 asked. Both looked in Claude Code's own session list, didn't find it, then retried the script in the background for 2 hours |
+| Answer is in the README, though the prompt names `image-library` | 0/2 messaged; answered from the README | |
+| Edit the README | 0/1 messaged | |
+
+The hook fires with `source` `startup`, `resume` and `compact`. After `--resume` and after `/compact`, the session still gave the right command when asked. `/clear` (`source: clear`) was not tested; it is interactive only.
+
+Limits: 7 runs with the hook, one model, one kind of need, a stand-in command. `SendMessage` was blocked in the second batch so test sessions couldn't reach live ones. Nothing reached the live orchestra: it has no `messages.jsonl`.
 
 ## Environment notes
 

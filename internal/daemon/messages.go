@@ -221,8 +221,11 @@ func (s *Server) SendHeld(id string) error {
 	return nil
 }
 
-// DropMessage discards a message that was not delivered yet.
-func (s *Server) DropMessage(id string) error {
+// DropMessage discards a message that was not delivered yet. A session that
+// sent it is told, with the user's reason if there is one, so it doesn't wait
+// for an answer or send it again.
+func (s *Server) DropMessage(id, reason string) error {
+	reason = printable(strings.TrimSpace(reason))
 	s.mu.Lock()
 	i := s.messageIndex(id)
 	if i < 0 || s.messages[i].Status == proto.MsgDelivered {
@@ -231,11 +234,43 @@ func (s *Server) DropMessage(id string) error {
 	}
 	m := s.messages[i]
 	s.messages = append(s.messages[:i:i], s.messages[i+1:]...)
+	var note *proto.Message
+	if sender, ok := s.sessions[m.FromID]; ok && sender.State != state.Ended && sender.Window != "" {
+		s.nextMsg++
+		note = &proto.Message{ID: "m" + strconv.Itoa(s.nextMsg), From: "orchestra", To: m.FromID, ToName: sender.Name,
+			Kind: proto.KindDropped, Text: dropNote(m, reason), At: s.cfg.Now(), Status: proto.MsgQueued}
+		s.messages = append(s.messages, *note)
+	}
 	err := s.saveMessages()
 	s.mu.Unlock()
+	if reason != "" {
+		m.Text += "\n[the user's reason: " + reason + "]"
+	}
 	s.logMessage("dropped by user", m)
+	if note != nil {
+		s.logMessage("sender told", *note)
+		s.deliver()
+	}
 	s.broadcast()
 	return err
+}
+
+// dropNote tells a sender which of its messages the user dropped.
+func dropNote(m proto.Message, reason string) string {
+	what := oneLine(m.Text)
+	if r := []rune(what); len(r) > 200 {
+		what = string(r[:200]) + "…"
+	}
+	kind := ""
+	if m.Kind != "" {
+		kind = m.Kind + " "
+	}
+	text := fmt.Sprintf("The user dropped your %smessage to `%s` (sent %s), so it was not delivered:\n%s\n",
+		kind, m.ToName, m.At.Local().Format("2006-01-02 15:04"), what)
+	if reason != "" {
+		text += "The user's reason: " + reason + "\n"
+	}
+	return text + "Don't send it again unless the user asks. Go on without it, or ask the user."
 }
 
 // messageIndex finds a message; s.mu must be held.
@@ -305,15 +340,42 @@ func (s *Server) announce(id string) {
 	if len(sent) == 0 {
 		return
 	}
-	what := "1 message"
-	if len(sent) > 1 {
-		what = fmt.Sprintf("%d messages", len(sent))
-	}
-	if err := s.Reply(id, "[orchestra] "+what+" from another session. Read with: "+s.cfg.Self+" msg read"); err != nil {
+	if err := s.Reply(id, "[orchestra] "+s.newsLine(sent)+". Read with: "+s.cfg.Self+" msg read"); err != nil {
 		mark(proto.MsgDelivered, proto.MsgQueued, sent) // a dialog came up: try again later
 		return
 	}
 	s.broadcast()
+}
+
+// newsLine says what the receiver is about to read: messages from other
+// sessions, notes from orchestra, or both.
+func (s *Server) newsLine(ids map[string]bool) string {
+	s.mu.Lock()
+	msgs, notes := 0, 0
+	for _, m := range s.messages {
+		if ids[m.ID] {
+			if m.Kind == proto.KindDropped {
+				notes++
+			} else {
+				msgs++
+			}
+		}
+	}
+	s.mu.Unlock()
+	count := func(n int, one, many string) string {
+		if n == 1 {
+			return "1 " + one
+		}
+		return strconv.Itoa(n) + " " + many
+	}
+	var parts []string
+	if msgs > 0 {
+		parts = append(parts, count(msgs, "message", "messages")+" from another session")
+	}
+	if notes > 0 {
+		parts = append(parts, count(notes, "note", "notes")+" from orchestra about your messages")
+	}
+	return strings.Join(parts, " and ")
 }
 
 // promptEmpty reports whether Claude's input line is on screen with nothing
@@ -356,6 +418,10 @@ func (s *Server) ReadMessages(id string) (string, error) {
 	var b strings.Builder
 	for _, m := range got {
 		s.logMessage("read", m)
+		if m.Kind == proto.KindDropped {
+			b.WriteString("From orchestra, on the user's behalf.\n\n" + m.Text + "\n\n")
+			continue
+		}
 		kind := ""
 		if m.Kind != "" {
 			kind = " (" + m.Kind + ")"

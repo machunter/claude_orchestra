@@ -462,7 +462,7 @@ func (s *Server) command(conn net.Conn, msg proto.Msg, res *proto.Result) error 
 	case proto.TypeMsgSend:
 		err = s.SendHeld(msg.ID)
 	case proto.TypeMsgDrop:
-		err = s.DropMessage(msg.ID)
+		err = s.DropMessage(msg.ID, msg.Text)
 	case proto.TypeKill:
 		err = s.Kill(msg.ID)
 	case proto.TypeMsgRead:

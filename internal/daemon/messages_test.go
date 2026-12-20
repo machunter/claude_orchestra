@@ -127,7 +127,7 @@ func TestDropAndClosedReceiver(t *testing.T) {
 	if err := srv.SendHeld(m.ID); err == nil || !strings.Contains(err.Error(), "api is not open") {
 		t.Fatalf("send to a closed session: %v", err)
 	}
-	if err := srv.DropMessage(m.ID); err != nil || len(srv.Snapshot().Messages) != 0 {
+	if err := srv.DropMessage(m.ID, ""); err != nil || len(srv.Snapshot().Messages) != 0 {
 		t.Fatalf("drop: %v", err)
 	}
 }

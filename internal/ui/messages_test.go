@@ -55,3 +55,25 @@ func TestSentMessageIsNotSentAgain(t *testing.T) {
 		t.Fatalf("view:\n%s", v)
 	}
 }
+
+func TestDropAsksForAReasonWhenTheSenderCanBeTold(t *testing.T) {
+	m, got := actModel(t, "a1", func(s *proto.Snapshot) {
+		withMessage(proto.MsgHeld)(s)
+		s.Messages[0].FromID = "w9"
+	})
+	m.sel = "msg:m1"
+	m, cmd := keys(m, runes("d"))
+	if m.ask == nil || m.ask.kind != askDrop || !strings.Contains(m.View(), "Drop the message from docs") {
+		t.Fatalf("d should ask for a reason; footer: %s", m.footer(120))
+	}
+	_ = cmd
+	m, _ = keys(m, runes("use the wiki"))
+	m, cmd = keys(m, tea.KeyMsg{Type: tea.KeyEnter})
+	cmd()
+	if r := received(t, got); r.Type != proto.TypeMsgDrop || r.ID != "m1" || r.Text != "use the wiki" {
+		t.Fatalf("enter sent %+v", r)
+	}
+	if !strings.Contains(m.pendingLabel, "it is told, with your reason") {
+		t.Fatalf("label %q", m.pendingLabel)
+	}
+}

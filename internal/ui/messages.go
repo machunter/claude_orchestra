@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -69,8 +70,15 @@ func (m model) messageKey(key string) (model, tea.Cmd, bool) {
 		m.pendingLabel = "sent to " + msg.ToName + "; it reads it between turns"
 		return m, m.request("send", proto.Msg{Type: proto.TypeMsgSend, ID: msg.ID}), true
 	case "d":
-		m.pendingLabel = "dropped the message from " + msg.From + " (it isn't told)"
-		return m, m.request("drop", proto.Msg{Type: proto.TypeMsgDrop, ID: msg.ID}), true
+		if msg.FromID == "" || msg.Kind == proto.KindDropped {
+			m.pendingLabel = "dropped the message from " + msg.From
+			if msg.Kind != proto.KindDropped {
+				m.pendingLabel += " (it can't be told: it isn't an orchestra session)"
+			}
+			return m, m.request("drop", proto.Msg{Type: proto.TypeMsgDrop, ID: msg.ID}), true
+		}
+		m.ask = newAsk(askDrop, "", proto.PendingView{ID: msg.ID, Summary: msg.From}, "reason for "+msg.From+" (optional)")
+		return m, textinput.Blink, true
 	case "enter":
 		return m, m.request("attach", proto.Msg{Type: proto.TypeAttach, ID: msg.To}), true
 	case "A", "R", "!", "r", "x", "K", "m", "1", "2", "3", "4", "5", "6", "7", "8", "9":

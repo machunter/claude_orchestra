@@ -25,7 +25,7 @@ const (
 	TypeInterrupt = "interrupt" // press Escape in session ID; replies Result
 	TypeMsgIn     = "msg-in"    // from the hook shim: a message another session sent to OrchestraID; replies Result
 	TypeMsgSend   = "msg-send"  // deliver held message ID; replies Result
-	TypeMsgDrop   = "msg-drop"  // discard message ID; replies Result
+	TypeMsgDrop   = "msg-drop"  // discard message ID, Text the reason for its sender; replies Result
 	TypeMsgRead   = "msg-read"  // OrchestraID's delivered messages, as Result.Text; they are then gone
 	TypeKill      = "kill"      // close session ID's window, or drop an ended session; replies Result
 	TypePeers     = "peers"     // the other open sessions, as Result.Peers
@@ -70,6 +70,10 @@ const (
 
 // MsgKinds are what a message can be. They help you scan; the rules are the same.
 var MsgKinds = []string{"question", "blocker", "handoff", "reply"}
+
+// KindDropped marks orchestra's note to a sender that the user dropped its
+// message. Sessions can't send this kind.
+const KindDropped = "dropped"
 
 // MaxMsgText is the longest message; longer material goes in a file it points to.
 const MaxMsgText = 4000

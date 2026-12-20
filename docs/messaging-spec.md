@@ -8,12 +8,13 @@ Let Claude sessions in orchestra ask each other things directly, with you watchi
 - A message sent with `msg send`, or with Claude Code's `SendMessage` (stopped at the receiver), is held in the list: `✉ sender → receiver "…"`. It counts as needing you, with a notification and a `✉ 1` badge.
 - On the row: `a` sends, `d` drops, `⏎` opens the receiver. A sent message goes in when the receiver is Done, Idle or Background, you aren't in its window, and its prompt has no draft.
 - The receiver sees only the fixed line and runs `orchestra msg read`. Its answer is held the same way.
+- `d` asks for an optional reason. A sender that is an open orchestra session is then told, between turns, that you dropped its message, with the first 200 characters of it, your reason, and "Don't send it again unless the user asks". The note isn't held: it is your own action. A sender outside orchestra can't be told, and the list says so.
 - The sender is the session whose window the command ran in (F26), or for `SendMessage` the process its address names, never what it claims. Messages are checked for kind and length (4,000 characters).
 - Only window 0, the list, can send or drop a message, or answer, reply to, interrupt or kill a session (F26). `msg read` gives a session the messages for the window it runs in, whatever id it claims.
 - With the daemon down, messages are still blocked. They wait in `inbox.jsonl` for the next start. Unread ones survive a restart (`messages.json`), and `messages.jsonl` logs every step.
 
 Not built yet:
-- No sender is told if you drop its message. One that used `SendMessage` also sees "sent" while it is held.
+- A sender that used `SendMessage` sees "sent" while its message is held.
 - `peers` shows each session's goal, its first prompt, which can hold the very thing another session wants to ask about.
 - Editing, Timed, Free, pause, limits, per-session modes, `msg withdraw`, threads (`reply_to`).
 - Hook events and caught messages still say which session they're for with `ORCHESTRA_SESSION`. A session could file a message as if another had caught it, or fake another's state. A message filed that way still waits for you.
@@ -181,7 +182,7 @@ All done, and the design holds: M1 and M2 on 2026-12-19 (F22–F25 in `spike-res
 
 1. ~~Spikes M3 and M5.~~ Done.
 2. ~~Catch Claude Code's own session messages. Useful by itself, since they already work today.~~ Done and verified live on 2.1.353.
-3. ~~Accept the list's commands only from window 0 (F26).~~ Done. Then messages in the daemon, Hold only, starting with telling the sender when you drop its message: `peers`, `msg` commands, held rows, send/edit/drop, the log, limits, pause. Use it for a week.
+3. ~~Accept the list's commands only from window 0 (F26).~~ Done. Then messages in the daemon, Hold only: ~~telling the sender when you drop its message~~ (done), `peers`, `msg` commands, held rows, send/edit/drop, the log, limits, pause. Use it for a week.
 4. The wider M1 test, then Timed and Free, the mode screen, per-session overrides.
 5. Decide from the log what comes next: broadcast, shared-slot tracking ("who is blocked on whom"), or a coordinator session.
 

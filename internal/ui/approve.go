@@ -14,7 +14,7 @@ import (
 // ask is a one-line prompt in the footer for a decision: a deny reason, or
 // the typed "yes" a risky override needs.
 type ask struct {
-	kind    string // askDeny | askOverride
+	kind    string // askDeny | askOverride | askDrop | askReply
 	session string
 	request string
 	summary string
@@ -24,6 +24,7 @@ type ask struct {
 const (
 	askDeny     = "deny"
 	askOverride = "override"
+	askDrop     = "drop" // request is the message id, summary its sender
 )
 
 // actionable is the selected session's oldest request the list can answer:
@@ -124,6 +125,13 @@ func (m model) updateAsk(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		m.ask = nil
 		text := strings.TrimSpace(a.input.Value())
+		if a.kind == askDrop {
+			m.pendingLabel = "dropped the message from " + a.summary + "; it is told"
+			if text != "" {
+				m.pendingLabel += ", with your reason"
+			}
+			return m, m.request("drop", proto.Msg{Type: proto.TypeMsgDrop, ID: a.request, Text: text})
+		}
 		d := proto.Decision{Session: a.session, Request: a.request}
 		switch a.kind {
 		case askDeny:
@@ -178,6 +186,9 @@ func (m model) askView(w int) string {
 	switch a.kind {
 	case askReply:
 		return m.replyView(w)
+	case askDrop:
+		head := " " + stUrgent.Render("Drop") + " the message from " + a.summary + "; it is told you dropped it"
+		return ansi.Truncate(head, w, "…") + "\n " + stDim.Render("reason: ") + a.input.View() + stDim.Render("   ⏎ drop · esc cancel")
 	case askDeny:
 		head := " " + stUrgent.Render("Deny") + " " + a.summary
 		return ansi.Truncate(head, w, "…") + "\n " + stDim.Render("reason: ") + a.input.View() + stDim.Render("   ⏎ send · esc cancel")

@@ -103,4 +103,4 @@ The design is in [`docs/messaging-spec.md`](https://github.com/machunter/claude_
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE).
+GPL-3.0-or-later. You may use, change and share orchestra, but anything you distribute that is built from it must be released under the GPL too, with its source. See [`LICENSE`](LICENSE) for the full terms.

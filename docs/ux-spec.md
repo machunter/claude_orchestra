@@ -106,7 +106,7 @@ allow = ["git push*"]   # sandbox repos: push without attaching
 
 ## New-session wizard (`n`)
 
-1. Folder (fuzzy over recent repos)
+1. Folder (fuzzy over recent repos). `ctrl-o` browses the filesystem from the typed folder: `→` opens, `←` goes to the parent, typing filters (a leading `.` shows hidden folders), `⏎` chooses
 2. Worktree? Defaults to yes if another live session already uses this checkout
 3. Name (optional; otherwise auto-named from the prompt)
 4. First prompt (inline or `$EDITOR`)

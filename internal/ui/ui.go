@@ -418,6 +418,7 @@ func needy(state string) bool { return state == "blocked" || state == "asking" |
 type form struct {
 	inputs []textinput.Model
 	focus  int
+	browse *browser // set: picking the folder from the filesystem
 }
 
 const (
@@ -450,7 +451,22 @@ func newForm(dir string) *form {
 
 func (m model) updateForm(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	f := m.form
+	if f.browse != nil {
+		return m.updateBrowse(k)
+	}
 	switch k.String() {
+	case "ctrl+o":
+		if f.focus != fFolder {
+			return m, nil
+		}
+		b, err := newBrowser(f.inputs[fFolder].Value(), m.o.Cwd)
+		if err != nil {
+			m.setStatus(err.Error(), true)
+			return m, nil
+		}
+		f.browse = b
+		m.setStatus("", false)
+		return m, nil
 	case "esc", "ctrl+c":
 		m.form = nil
 		return m, nil
@@ -510,6 +526,18 @@ func parseMode(s string) (string, error) {
 
 // expandDir turns ~ and relative paths into an absolute folder that exists.
 func expandDir(p, base string) (string, error) {
+	p, err := absDir(p, base)
+	if err != nil {
+		return "", err
+	}
+	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("not a folder: %s", p)
+	}
+	return p, nil
+}
+
+// absDir turns ~ and relative paths into an absolute one, which may not exist.
+func absDir(p, base string) (string, error) {
 	p = strings.TrimSpace(p)
 	if p == "" {
 		return "", errors.New("folder is required")
@@ -524,11 +552,7 @@ func expandDir(p, base string) (string, error) {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(base, p)
 	}
-	p = filepath.Clean(p)
-	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
-		return "", fmt.Errorf("not a folder: %s", p)
-	}
-	return p, nil
+	return filepath.Clean(p), nil
 }
 
 // ---- view ----
@@ -859,13 +883,20 @@ func (m model) shutdownQuestion() string {
 }
 
 func (m model) formView(w int) string {
+	if m.form.browse != nil {
+		return m.browseView(w)
+	}
 	var b strings.Builder
 	b.WriteString(" " + stTitle.Render("New session") + "\n\n")
 	for _, in := range m.form.inputs {
 		in.Width = max(w-14, 10)
 		b.WriteString("  " + in.View() + "\n")
 	}
-	b.WriteString("\n " + stDim.Render("tab/⏎ next field · ⏎ on the last field or ctrl-s starts it · esc cancels") + "\n")
+	b.WriteString("\n")
+	if m.form.focus == fFolder {
+		b.WriteString(" " + stKey.Render("ctrl-o") + stDim.Render(" browse folders") + "\n")
+	}
+	b.WriteString(" " + stDim.Render("tab/⏎ next field · ⏎ on the last field or ctrl-s starts it · esc cancels") + "\n")
 	if m.status != "" {
 		st := m.status
 		if m.statusErr {

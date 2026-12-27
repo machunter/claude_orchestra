@@ -68,7 +68,7 @@ After pulling a new version: `go build -o orchestra ./cmd/orchestra && ./orchest
 | `r`, `1`–`9` | Reply, or pick a numbered option |
 | `x` / `K` | Interrupt / kill |
 | `m` | Mark seen |
-| `n` | New session |
+| `n` | New session; `ctrl-o` in the Folder field browses the filesystem |
 | `q` | Leave the list; everything keeps running |
 | `Q` | Shut down orchestra and close every session |
 

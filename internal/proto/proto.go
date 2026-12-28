@@ -232,6 +232,26 @@ type SessionView struct {
 	Pending         []PendingView `json:"pending,omitempty"`
 	Recent          []string      `json:"recent,omitempty"`     // last tool calls, newest last
 	Background      []TaskView    `json:"background,omitempty"` // background shells and agents still running
+	Links           []Link        `json:"links,omitempty"`      // work other tools run for it, running first
+}
+
+// Link is work another tool runs for a session, such as a loop.
+type Link struct {
+	Label  string `json:"label"`
+	State  string `json:"state,omitempty"` // the tool's own word; "running" is the normal one
+	Detail string `json:"detail,omitempty"`
+}
+
+// String is the link on one line: its label, its state unless running, its detail.
+func (l Link) String() string {
+	s := l.Label
+	if l.State != "" && l.State != "running" {
+		s += " · " + l.State
+	}
+	if l.Detail != "" {
+		s += " · " + l.Detail
+	}
+	return s
 }
 
 // TaskView is a background shell or agent a session launched.

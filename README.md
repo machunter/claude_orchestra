@@ -86,6 +86,10 @@ orchestra upgrade                  switch to this binary; sessions keep running
 
 State lives in `~/.local/state/orchestra` (or `$ORCHESTRA_HOME`). Set `ORCHESTRA_NOTIFY=off` to turn off notifications.
 
+## Showing other tools' work
+
+A tool that runs work for a session can show it on the session's row, by keeping a small file in `$ORCHESTRA_HOME/links/`. The format is in [`docs/architecture.md`](docs/architecture.md#11-links-from-other-tools).
+
 ## In progress
 
 On the [`session-messaging`](https://github.com/machunter/claude_orchestra/tree/session-messaging) branch:

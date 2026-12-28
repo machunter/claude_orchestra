@@ -48,6 +48,9 @@ func MessageLog() string { return filepath.Join(Home(), "messages.jsonl") }
 // Closed lists the sessions the last shutdown closed, for restore.
 func Closed() string { return filepath.Join(Home(), "closed.json") }
 
+// Links is where other tools say which of their work belongs to which session.
+func Links() string { return filepath.Join(Home(), "links") }
+
 // TmuxSocket names orchestra's tmux server (tmux -L): $ORCHESTRA_TMUX, else "orchestra".
 func TmuxSocket() string {
 	if s := os.Getenv("ORCHESTRA_TMUX"); s != "" {

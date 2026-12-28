@@ -128,6 +128,7 @@ func runDaemon(args []string) int {
 		ClosedFile:      paths.Closed(),
 		AuditLog:        paths.AuditLog(),
 		StateFile:       paths.State(),
+		LinksDir:        paths.Links(),
 		Self:            hook.Command(exe),
 		MessageFile:     paths.Messages(),
 		MessageLog:      paths.MessageLog(),
@@ -221,6 +222,9 @@ func printSnapshot(w io.Writer, snap proto.Snapshot) {
 		}
 		fmt.Fprintf(tw, "%s %s\t%s\t%s\t%s\t%s\t%s\n", glyph[s.State], state, ago(snap.At.Sub(s.Since)),
 			s.Name, filepath.Base(s.Cwd), s.PermissionMode, activity)
+		for _, l := range s.Links {
+			fmt.Fprintf(tw, "\t\t\t\t\t  ⟳ %s\n", l)
+		}
 		for _, p := range s.Pending {
 			label := "waiting for you"
 			if p.Released {

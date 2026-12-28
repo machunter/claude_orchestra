@@ -664,11 +664,26 @@ func (m model) row(s proto.SessionView, w int) string {
 	if s.State == "background" {
 		act = spinner(m.now) + " " + act
 	}
+	if l := linkLabel(s.Links); l != "" && w >= 90 {
+		act = stKey.Render(ansi.Truncate(l, actW/2, "…")) + "  " + act
+	}
 	line := head + pad(act, max(actW, 0)) + " " + ageS + " "
 	if s.ID == m.sel {
 		return stSel.Render(line)
 	}
 	return line
+}
+
+// linkLabel is the row's short word on the work other tools run for a session.
+func linkLabel(links []proto.Link) string {
+	if len(links) == 0 {
+		return ""
+	}
+	l := "⟳ " + links[0].String()
+	if n := len(links) - 1; n > 0 {
+		l += fmt.Sprintf(" +%d", n)
+	}
+	return l
 }
 
 func rowActivity(s proto.SessionView) string {
@@ -740,6 +755,13 @@ func (m model) detailView(w int) string {
 		state = "asking (its last message ends with a question)"
 	}
 	line("   " + glyph[s.State] + " " + state + " for " + ago(m.now.Sub(s.Since)))
+	for i, l := range s.Links {
+		if i == 4 && len(s.Links) > 5 {
+			line("   " + stDim.Render(fmt.Sprintf("⟳ … %d more", len(s.Links)-i)))
+			break
+		}
+		line("   " + stKey.Render("⟳ "+l.String()))
+	}
 	for _, p := range s.Pending {
 		where := "waiting for you"
 		if p.Released {

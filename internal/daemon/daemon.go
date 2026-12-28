@@ -52,6 +52,8 @@ type Config struct {
 	InboxFile    string            // messages the shim saved while no daemon answered
 	StateFile    string            // owned sessions, saved as they change and recovered on start; empty disables
 
+	LinksDir string // files from other tools about work they run for sessions; empty disables
+
 	// PeerPID names the process behind a connection, so the list's commands
 	// are taken only from window 0 (F26). Nil turns the checks off (tests).
 	PeerPID   func(net.Conn) (int, error)
@@ -159,12 +161,13 @@ type Server struct {
 	saved    []byte               // what StateFile holds, to skip writes that change nothing
 	messages []proto.Message      // held, queued or delivered but unread; oldest first
 	nextMsg  int
-	sendMu   sync.Mutex           // one round of deliveries at a time
-	keepFile bool                 // recover could not read tmux: leave StateFile for the next start
-	closing  bool                 // Shutdown closed tmux: no sessions to save
-	escAt    map[string]time.Time // session → last interrupt, to space out Escapes
-	removed  map[string]time.Time // killed sessions: their late hooks are ignored
-	present  chan proto.Snapshot  // latest snapshot for the badge and notifications
+	sendMu   sync.Mutex              // one round of deliveries at a time
+	keepFile bool                    // recover could not read tmux: leave StateFile for the next start
+	closing  bool                    // Shutdown closed tmux: no sessions to save
+	escAt    map[string]time.Time    // session → last interrupt, to space out Escapes
+	removed  map[string]time.Time    // killed sessions: their late hooks are ignored
+	links    map[string][]proto.Link // session → work other tools run for it (LinksDir)
+	present  chan proto.Snapshot     // latest snapshot for the badge and notifications
 }
 
 // waiter is a held PermissionRequest hook.
@@ -221,6 +224,12 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	defer s.stop()
 	s.ctx = ctx
 	s.loadMessages()
+	if s.cfg.LinksDir != "" {
+		if err := os.MkdirAll(s.cfg.LinksDir, 0o700); err != nil {
+			s.logf("links: %v", err)
+		}
+		s.refreshLinks()
+	}
 	if n := s.recover(); n > 0 {
 		s.logf("recovered %d session(s) from tmux", n)
 		s.mu.Lock()
@@ -276,9 +285,9 @@ func (s *Server) ticker(ctx context.Context) {
 }
 
 func (s *Server) tick() {
+	changed := s.refreshLinks()
 	s.mu.Lock()
 	now := s.cfg.Now()
-	changed := false
 	for id, sess := range s.sessions {
 		next := state.Apply(sess, state.Event{Kind: state.Tick, At: now}, s.cfg.State)
 		if next.State != sess.State || next.Activity != sess.Activity {
@@ -761,6 +770,7 @@ func (s *Server) Snapshot() proto.Snapshot {
 			ID: sess.ID, Name: name, Goal: sess.Goal, Window: sess.Window, Recent: sess.Recent, Host: s.cfg.Host, Cwd: sess.Cwd, State: sess.State.String(), Since: sess.Since,
 			Activity: sess.Activity, LastMessage: sess.LastMessage, AskingHeuristic: sess.AskingHeuristic,
 			PermissionMode: sess.PermissionMode, Model: sess.Model, Owned: sess.Owned,
+			Links: s.links[sess.ID],
 		}
 		for _, t := range sess.Background {
 			v.Background = append(v.Background, proto.TaskView{What: t.What, Label: t.Label, Since: t.Since})

@@ -43,6 +43,7 @@ func TestOnlyTheListCanReleaseOrDecide(t *testing.T) {
 			{Type: proto.TypeDecide, ID: api, Decide: &proto.Decision{Session: api}},
 			{Type: proto.TypeReply, ID: api, Text: "yes"},
 			{Type: proto.TypeKill, ID: api},
+			{Type: proto.TypeRename, ID: api, Text: "lib2"},
 		} {
 			if res := request(t, sock, m); res.OK || !strings.Contains(res.Error, "only the orchestra list") {
 				t.Fatalf("process %d sent %s: %+v", pid, m.Type, res)

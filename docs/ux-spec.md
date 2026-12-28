@@ -98,7 +98,7 @@ allow = ["git push*"]   # sandbox repos: push without attaching
 | `x` / `K` | Interrupt (Esc) / kill (with confirmation) |
 | `m` | Mark seen (Done → Idle) |
 | `n` | New session wizard |
-| `e` | Rename / edit goal |
+| `e` | Rename (goal editing is not built yet). Names are how sessions address each other, so a name another open session has is refused |
 | `!` | Risky override (typed confirmation) |
 | `q` | Detach; everything keeps running, `orchestra` brings the list back |
 | `Q` | Shut down orchestra and close every session (see "Shutdown and restore") |

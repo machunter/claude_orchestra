@@ -10,7 +10,7 @@ Let Claude sessions in orchestra ask each other things directly, with you watchi
 - The receiver sees only the fixed line and runs `orchestra msg read`. Its answer is held the same way.
 - `d` asks for an optional reason. A sender that is an open orchestra session is then told, between turns, that you dropped its message, with the first 200 characters of it, your reason, and "Don't send it again unless the user asks". The note isn't held: it is your own action. A sender outside orchestra can't be told, and the list says so.
 - The sender is the session whose window the command ran in (F26), or for `SendMessage` the process its address names, never what it claims. Messages are checked for kind and length (4,000 characters).
-- Only window 0, the list, can send or drop a message, or answer, reply to, interrupt or kill a session (F26). `msg read` gives a session the messages for the window it runs in, whatever id it claims.
+- Only window 0, the list, can send or drop a message, or answer, reply to, interrupt, rename or kill a session (F26). `msg read` gives a session the messages for the window it runs in, whatever id it claims.
 - With the daemon down, messages are still blocked. They wait in `inbox.jsonl` for the next start. Unread ones survive a restart (`messages.json`), and `messages.jsonl` logs every step.
 
 Not built yet:

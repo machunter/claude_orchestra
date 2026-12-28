@@ -81,6 +81,7 @@ type Tmux interface {
 	SendText(win, text string) error
 	Paste(win, text string) error
 	KillWindow(win string) error
+	RenameWindow(win, name string) error
 	SetOption(win, name, value string) error
 	ActiveWindow() (win string, attached bool)
 }
@@ -405,7 +406,7 @@ func (s *Server) handle(conn net.Conn) {
 		conn.Close()
 		s.Shutdown()
 	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck, proto.TypeRestore, proto.TypeForget, proto.TypeDecide,
-		proto.TypeReply, proto.TypePick, proto.TypeInterrupt, proto.TypeKill,
+		proto.TypeReply, proto.TypePick, proto.TypeInterrupt, proto.TypeKill, proto.TypeRename,
 		proto.TypeMsgIn, proto.TypeMsgSend, proto.TypeMsgDrop, proto.TypeMsgRead, proto.TypePeers, proto.TypeMsgNew:
 		defer conn.Close()
 		var res proto.Result
@@ -465,6 +466,8 @@ func (s *Server) command(conn net.Conn, msg proto.Msg, res *proto.Result) error 
 		err = s.DropMessage(msg.ID, msg.Text)
 	case proto.TypeKill:
 		err = s.Kill(msg.ID)
+	case proto.TypeRename:
+		res.Text, err = s.Rename(msg.ID, msg.Text)
 	case proto.TypeMsgRead:
 		res.Text, err = s.ReadMessages(s.callerSession(conn, msg.OrchestraID))
 	case proto.TypePeers:

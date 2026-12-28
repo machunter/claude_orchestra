@@ -177,6 +177,13 @@ func (f *fakeTmux) KillWindow(win string) error {
 	return nil
 }
 
+func (f *fakeTmux) RenameWindow(win, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.names[win] = name
+	return nil
+}
+
 func (f *fakeTmux) SetOption(win, name, value string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

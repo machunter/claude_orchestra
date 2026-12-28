@@ -28,6 +28,7 @@ const (
 	TypeMsgDrop   = "msg-drop"  // discard message ID, Text the reason for its sender; replies Result
 	TypeMsgRead   = "msg-read"  // OrchestraID's delivered messages, as Result.Text; they are then gone
 	TypeKill      = "kill"      // close session ID's window, or drop an ended session; replies Result
+	TypeRename    = "rename"    // call session ID Text; replies Result with the name it got as Text
 	TypePeers     = "peers"     // the other open sessions, as Result.Peers
 	TypeMsgNew    = "msg-new"   // the calling session writes Text to session To (a name); replies Result with the id
 )
@@ -41,7 +42,7 @@ type Msg struct {
 	ID          string          `json:"id,omitempty"`           // session, for attach/ack
 	Spawn       *SpawnReq       `json:"spawn,omitempty"`
 	Decide      *Decision       `json:"decide,omitempty"`
-	Text        string          `json:"text,omitempty"`   // reply
+	Text        string          `json:"text,omitempty"`   // reply, rename
 	Option      int             `json:"option,omitempty"` // pick, 1-based
 	In          *Incoming       `json:"in,omitempty"`     // msg-in
 	To          string          `json:"to,omitempty"`     // msg-new: the receiver's name
@@ -151,7 +152,7 @@ type Result struct {
 	ID    string `json:"id,omitempty"`
 	Count int    `json:"count,omitempty"` // restore: sessions resumed
 	Error string `json:"error,omitempty"`
-	Text  string `json:"text,omitempty"` // msg-read
+	Text  string `json:"text,omitempty"` // msg-read, rename
 	Peers []Peer `json:"peers,omitempty"`
 }
 

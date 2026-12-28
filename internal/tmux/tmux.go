@@ -235,6 +235,12 @@ func (d Driver) KillWindow(win string) error {
 	return err
 }
 
+// RenameWindow changes the name win has in the status line.
+func (d Driver) RenameWindow(win, name string) error {
+	_, err := d.R.Run("rename-window", "-t", win, name)
+	return err
+}
+
 // SetOption sets a user option (@name): on window win, or globally if win is empty.
 func (d Driver) SetOption(win, name, value string) error {
 	args := []string{"set-option", "-g", name, value}

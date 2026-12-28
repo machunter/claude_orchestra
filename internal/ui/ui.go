@@ -259,6 +259,8 @@ func (m model) handleResult(r resultMsg) (tea.Model, tea.Cmd) {
 	case "reply", "pick", "interrupt", "kill", "send", "drop":
 		m.setStatus(m.pendingLabel, false)
 		m.pendingLabel = ""
+	case "rename":
+		m.setStatus("renamed to "+r.res.Text, false)
 	case "restore":
 		m.setStatus(fmt.Sprintf("restored %d session(s)", r.res.Count), false)
 	case "forget":

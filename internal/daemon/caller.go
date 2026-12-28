@@ -22,7 +22,7 @@ var errNotList = errors.New("refused: only the orchestra list can do this")
 // nothing.
 var listOnly = []string{
 	proto.TypeAttach, proto.TypeAck, proto.TypeDecide, proto.TypeReply, proto.TypePick,
-	proto.TypeInterrupt, proto.TypeKill, proto.TypeMsgSend, proto.TypeMsgDrop,
+	proto.TypeInterrupt, proto.TypeKill, proto.TypeRename, proto.TypeMsgSend, proto.TypeMsgDrop,
 }
 
 // checksCallers reports whether the daemon places its callers. Tests that

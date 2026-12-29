@@ -45,6 +45,9 @@ func start(t *testing.T, cfg Config) (*Server, string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go srv.Serve(ctx, ln)
+	// Answered only once recovery is done: until then it would take a window the
+	// test opens for one left by an earlier daemon, and mark its session idle.
+	request(t, sock, proto.Msg{Type: proto.TypeList})
 	return srv, sock
 }
 

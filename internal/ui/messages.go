@@ -64,10 +64,14 @@ func (m model) messageKey(key string) (model, tea.Cmd, bool) {
 	switch key {
 	case "a":
 		if msg.Status == proto.MsgQueued {
-			m.setStatus("already sent: it goes in when "+msg.ToName+" is between turns", false)
-			return m, nil, true
+			if !msg.CanForce {
+				m.setStatus("already sent, "+waitText(msg), false)
+				return m, nil, true
+			}
+			m.pendingLabel = "delivering to " + msg.ToName + " now; its question to you stays open"
+			return m, m.request("send", proto.Msg{Type: proto.TypeMsgSend, ID: msg.ID}), true
 		}
-		m.pendingLabel = "sent to " + msg.ToName + "; it reads it between turns"
+		m.pendingLabel = "sent to " + msg.ToName
 		return m, m.request("send", proto.Msg{Type: proto.TypeMsgSend, ID: msg.ID}), true
 	case "d":
 		if msg.FromID == "" || msg.Kind == proto.KindDropped {
@@ -91,13 +95,24 @@ func messageHints(msg proto.Message) []string {
 	keys := []string{"a send", "d drop", "⏎ open receiver", "tab next", "j/k move"}
 	if msg.Status == proto.MsgQueued {
 		keys = keys[1:]
+		if msg.CanForce {
+			keys = append([]string{"a deliver anyway"}, keys...)
+		}
 	}
 	return keys
 }
 
+// waitText is what a sent message waits for.
+func waitText(msg proto.Message) string {
+	if msg.Wait == "" {
+		return "waiting"
+	}
+	return msg.Wait
+}
+
 func messageStatus(msg proto.Message) string {
 	if msg.Status == proto.MsgQueued {
-		return "sent, waiting for " + msg.ToName + " to be between turns"
+		return "sent, " + waitText(msg)
 	}
 	return "held for you"
 }
@@ -114,7 +129,7 @@ func (m model) messageRow(msg proto.Message, w int) string {
 		text = stDim.Render(pad(msg.Kind, 9)) + text
 	}
 	if msg.Status == proto.MsgQueued {
-		text = stDim.Render("sent, waiting  ") + text
+		text = stDim.Render("sent, "+waitText(msg)+"  ") + text
 	}
 	line := head + pad(text, max(w-lipgloss.Width(head)-lipgloss.Width(age)-2, 0)) + " " + age + " "
 	if "msg:"+msg.ID == m.sel {

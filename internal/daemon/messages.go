@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -187,7 +188,8 @@ func (s *Server) NewMessage(from, to, kind, text string) (string, error) {
 }
 
 // SendHeld releases a held message. It goes out now if the receiver is between
-// turns, or as soon as it is.
+// turns, or as soon as it is. Sending it again delivers it over a question the
+// receiver ended its turn with.
 func (s *Server) SendHeld(id string) error {
 	s.mu.Lock()
 	i := s.messageIndex(id)
@@ -202,8 +204,17 @@ func (s *Server) SendHeld(id string) error {
 		return fmt.Errorf("%s is not open: restore it first, or drop the message", name)
 	}
 	if s.messages[i].Status == proto.MsgQueued {
+		why, can := s.waitsFor(s.messages[i])
+		if can {
+			s.anyway[id] = to.Since
+		}
 		s.mu.Unlock()
-		return errors.New("already sent: it goes in when the session is between turns")
+		if !can {
+			return errors.New("already sent, " + why)
+		}
+		s.deliver()
+		s.broadcast()
+		return nil
 	}
 	s.messages[i].Status = proto.MsgQueued
 	m := s.messages[i]
@@ -283,44 +294,118 @@ func (s *Server) messageIndex(id string) int {
 	return -1
 }
 
-// deliver tells each receiver that is between turns about its sent messages.
+// overQuestion reports whether sess only waits on a question that ended its
+// last message. Its prompt is free, so the user may have a message delivered
+// anyway; a request or a dialog must be answered first.
+func overQuestion(sess state.Session) bool {
+	return sess.State == state.Asking && sess.AskingHeuristic && len(sess.Pending) == 0
+}
+
+// forced reports whether the user said to deliver m over the question sess is
+// asking now. A later question needs saying so again. Needs s.mu.
+func (s *Server) forced(m proto.Message, sess state.Session) bool {
+	at, ok := s.anyway[m.ID]
+	return ok && overQuestion(sess) && at.Equal(sess.Since)
+}
+
+// waitsFor says what a queued message waits for, and whether the user can have
+// it delivered now all the same. Needs s.mu.
+func (s *Server) waitsFor(m proto.Message) (why string, canForce bool) {
+	sess, ok := s.sessions[m.To]
+	switch {
+	case !ok || sess.Window == "" || sess.State == state.Ended:
+		return "waiting: " + m.ToName + " is not open", false
+	case len(sess.Pending) > 0:
+		return "waiting for you to answer " + m.ToName, false
+	case sess.State == state.Asking && !s.forced(m, sess):
+		return "waiting for you to answer " + m.ToName, overQuestion(sess)
+	case sess.State == state.Working || sess.State == state.Starting || sess.State == state.Stalled:
+		return "waiting: " + m.ToName + " is " + sess.State.String(), false
+	}
+	if why := s.waits[m.To]; why != "" {
+		return "waiting: " + why, false
+	}
+	return "going in now", false
+}
+
+// deliver tells each receiver that is between turns about its sent messages,
+// and notes why the others have to wait.
 func (s *Server) deliver() {
 	if s.cfg.Tmux == nil {
 		return
 	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
+	type target struct {
+		win, name string
+		over      map[string]bool // only these messages, over the question it asks; nil: all
+	}
 	s.mu.Lock()
-	ready := map[string]string{} // receiver → window
+	ready := map[string]target{} // by receiver
+	queued := map[string]bool{}
 	for _, m := range s.messages {
-		sess, ok := s.sessions[m.To]
-		if m.Status != proto.MsgQueued || !ok || sess.Window == "" || len(sess.Pending) > 0 {
+		if m.Status != proto.MsgQueued {
 			continue
 		}
-		switch sess.State {
-		case state.Done, state.Idle, state.Background:
-			ready[m.To] = sess.Window
+		queued[m.ID] = true
+		sess, ok := s.sessions[m.To]
+		if !ok || sess.Window == "" || len(sess.Pending) > 0 {
+			continue
+		}
+		switch {
+		case sess.State == state.Done || sess.State == state.Idle || sess.State == state.Background:
+			ready[m.To] = target{win: sess.Window, name: sess.Name}
+		case s.forced(m, sess):
+			t, ok := ready[m.To]
+			if !ok {
+				t = target{win: sess.Window, name: sess.Name, over: map[string]bool{}}
+			}
+			t.over[m.ID] = true
+			ready[m.To] = t
+		}
+	}
+	for id := range s.anyway {
+		if !queued[id] {
+			delete(s.anyway, id)
 		}
 	}
 	s.mu.Unlock()
-	if len(ready) == 0 {
-		return
+
+	waits := map[string]string{}
+	if len(ready) > 0 {
+		looking, attached := s.cfg.Tmux.ActiveWindow()
+		for id, t := range ready {
+			if attached && looking == t.win {
+				waits[id] = "you have " + t.name + " open" // maybe typing
+				continue
+			}
+			screen, err := s.cfg.Tmux.CaptureStyled(t.win)
+			if err != nil {
+				waits[id] = "can't read " + t.name + "'s screen"
+				continue
+			}
+			if !promptEmpty(screen) {
+				waits[id] = t.name + "'s input line isn't empty"
+				continue
+			}
+			if err := s.announce(id, t.over); err != nil {
+				waits[id] = err.Error()
+			}
+		}
 	}
-	looking, attached := s.cfg.Tmux.ActiveWindow()
-	for id, win := range ready {
-		if attached && looking == win {
-			continue // the user is in it, maybe typing
-		}
-		if screen, err := s.cfg.Tmux.CaptureStyled(win); err != nil || !promptEmpty(screen) {
-			continue
-		}
-		s.announce(id)
+	s.mu.Lock()
+	changed := !maps.Equal(waits, s.waits)
+	s.waits = waits
+	s.mu.Unlock()
+	if changed {
+		s.broadcast()
 	}
 }
 
 // announce types the fixed line for a receiver's queued messages. They count
-// as delivered before the typing, so a crash can't announce them twice.
-func (s *Server) announce(id string) {
+// as delivered before the typing, so a crash can't announce them twice. With
+// over set, only those go, on top of a question the receiver asked the user.
+func (s *Server) announce(id string, over map[string]bool) error {
 	mark := func(from, to string, only map[string]bool) map[string]bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -336,15 +421,20 @@ func (s *Server) announce(id string) {
 		}
 		return changed
 	}
-	sent := mark(proto.MsgQueued, proto.MsgDelivered, nil)
+	sent := mark(proto.MsgQueued, proto.MsgDelivered, over)
 	if len(sent) == 0 {
-		return
+		return nil
 	}
-	if err := s.Reply(id, "[orchestra] "+s.newsLine(sent)+". Read with: "+s.cfg.Self+" msg read"); err != nil {
+	line := "[orchestra] " + s.newsLine(sent)
+	if over != nil {
+		line += ", not the user's answer to your question"
+	}
+	if err := s.Reply(id, line+". Read with: "+s.cfg.Self+" msg read"); err != nil {
 		mark(proto.MsgDelivered, proto.MsgQueued, sent) // a dialog came up: try again later
-		return
+		return err
 	}
 	s.broadcast()
+	return nil
 }
 
 // newsLine says what the receiver is about to read: messages from other

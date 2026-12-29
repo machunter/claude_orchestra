@@ -6,7 +6,7 @@ Let Claude sessions in orchestra ask each other things directly, with you watchi
 
 - Every session is told at start (and on resume and compact) that it can run `orchestra peers` and `orchestra msg send --to <name> --kind … "…"` (F27). It answers a message with `msg send --kind reply`. These two commands and `msg read` need no permission prompt.
 - A message sent with `msg send`, or with Claude Code's `SendMessage` (stopped at the receiver), is held in the list: `✉ sender → receiver "…"`. It counts as needing you, with a notification and a `✉ 1` badge.
-- On the row: `a` sends, `d` drops, `⏎` opens the receiver. A sent message goes in when the receiver is Done, Idle or Background, you aren't in its window, and its prompt has no draft.
+- On the row: `a` sends, `d` drops, `⏎` opens the receiver. A sent message goes in when the receiver is Done, Idle or Background, you aren't in its window, and its prompt has no draft. Until then its row says what it waits for (`waiting for you to answer api`). If that is only a question the receiver ended its turn with, `a` again delivers it anyway; that holds for the question it is asking now, not a later one.
 - The receiver sees only the fixed line and runs `orchestra msg read`. Its answer is held the same way.
 - `d` asks for an optional reason. A sender that is an open orchestra session is then told, between turns, that you dropped its message, with the first 200 characters of it, your reason, and "Don't send it again unless the user asks". The note isn't held: it is your own action. A sender outside orchestra can't be told, and the list says so.
 - The sender is the session whose window the command ran in (F26), or for `SendMessage` the process its address names, never what it claims. Messages are checked for kind and length (4,000 characters).
@@ -99,7 +99,7 @@ A message typed into the receiver's prompt would look exactly like you talking. 
 |---|---|
 | Done, Idle, Background | Yes |
 | Working, Starting, Stalled | Wait for the turn to end |
-| Blocked, Asking | Wait: you owe it an answer first |
+| Blocked, Asking | Wait: you owe it an answer first. If it only ended its turn with a question, `a` again delivers the message anyway, and the fixed line says it is not your answer |
 | You're in its window, or its prompt has unsent text | Wait, so your typing isn't mixed up |
 
 The existing reply checks also apply (no typing while any dialog is on screen). Several queued messages are announced with one line. If a delivery replaces a Done result you haven't seen, the row keeps its 🟡 marker and the detail pane keeps that result.

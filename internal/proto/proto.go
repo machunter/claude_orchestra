@@ -100,6 +100,10 @@ type Message struct {
 	Text     string    `json:"text"`
 	At       time.Time `json:"at"`
 	Status   string    `json:"status"`
+
+	// Set in snapshots, for queued messages.
+	Wait     string `json:"wait,omitempty"`      // what it waits for, e.g. "waiting for you to answer api"
+	CanForce bool   `json:"can_force,omitempty"` // msg-send again delivers it over the receiver's question
 }
 
 // Behaviors and scopes of a Decision.

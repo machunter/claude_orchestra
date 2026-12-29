@@ -77,3 +77,21 @@ func TestDropAsksForAReasonWhenTheSenderCanBeTold(t *testing.T) {
 		t.Fatalf("label %q", m.pendingLabel)
 	}
 }
+
+func TestSentMessageSaysWhyItWaits(t *testing.T) {
+	m, got := actModel(t, "msg:m1", func(s *proto.Snapshot) {
+		withMessage(proto.MsgQueued)(s)
+		s.Messages[0].Wait, s.Messages[0].CanForce = "waiting for you to answer refactor", true
+	})
+	if v := m.View(); strings.Count(v, "sent, waiting for you to answer refactor") != 2 || !strings.Contains(v, "a deliver anyway") {
+		t.Fatalf("view:\n%s", v)
+	}
+	_, cmd := keys(m, runes("a"))
+	if cmd == nil {
+		t.Fatal("a should deliver it anyway")
+	}
+	cmd()
+	if r := received(t, got); r.Type != proto.TypeMsgSend || r.ID != "m1" {
+		t.Fatalf("a sent %+v", r)
+	}
+}

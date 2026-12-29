@@ -161,6 +161,8 @@ type Server struct {
 	saved    []byte               // what StateFile holds, to skip writes that change nothing
 	messages []proto.Message      // held, queued or delivered but unread; oldest first
 	nextMsg  int
+	waits    map[string]string       // receiver ready for its messages → why they are not in yet (deliver)
+	anyway   map[string]time.Time    // message → start of the question you said to deliver it over
 	sendMu   sync.Mutex              // one round of deliveries at a time
 	keepFile bool                    // recover could not read tmux: leave StateFile for the next start
 	closing  bool                    // Shutdown closed tmux: no sessions to save
@@ -191,6 +193,7 @@ func New(cfg Config) *Server {
 		quiet:    map[string]int{},
 		closed:   loadClosed(cfg.ClosedFile),
 		escAt:    map[string]time.Time{},
+		anyway:   map[string]time.Time{},
 		removed:  map[string]time.Time{},
 		died:     map[string]time.Time{},
 		present:  make(chan proto.Snapshot, 1),
@@ -744,6 +747,9 @@ func (s *Server) Snapshot() proto.Snapshot {
 	snap := proto.Snapshot{Type: "snapshot", At: s.cfg.Now(), Sessions: []proto.SessionView{}, Closed: slices.Clone(s.closed)}
 	for _, m := range s.messages {
 		if m.Status != proto.MsgDelivered {
+			if m.Status == proto.MsgQueued {
+				m.Wait, m.CanForce = s.waitsFor(m)
+			}
 			snap.Messages = append(snap.Messages, m)
 		}
 	}

@@ -283,7 +283,7 @@ func HookSettings(exe string, approvalTimeout time.Duration) []byte {
 		hooks[ev] = []any{map[string]any{"hooks": []any{h}}}
 	}
 	// Reading messages the user already let through needs no second approval.
-	// Nor does writing one: it is held for the user anyway.
+	// Nor does writing one: the user can see it, and Hold and the limits apply.
 	self := hook.Command(exe)
 	allow := map[string]any{"allow": []string{"Bash(" + self + " msg read)", "Bash(" + self + " peers)", "Bash(" + self + " msg send:*)"}}
 	out, _ := json.MarshalIndent(map[string]any{"hooks": hooks, "permissions": allow}, "", "  ")

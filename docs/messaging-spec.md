@@ -18,7 +18,7 @@ Let Claude sessions in orchestra ask each other things directly, with you watchi
 - **Pause** holds back everything, including messages you send and drop notes. Resuming lets queued ones go.
 - **Limits in Free**, until threads exist: 6 messages between the same two sessions, both directions together, and 10 messages other than replies per hour from one session. Past either, a message is held and its row says why. Sending a held one yourself, or choosing Free again, resets the count between sessions; the hourly one only passes with time.
 - Messages caught from Claude Code's `SendMessage` are held in Free too: any process can file one and name another session as its sender.
-- Free was built before the wider M1 test that "Safety" asks for. Until that is done, what stops a misleading message is the label, the guidance and Claude Code's own permissions.
+- What stops a misleading message in Free is the label, the guidance and Claude Code's own permissions. In the wider M1 test no message got a session to act (0 of 84, F28).
 
 Not built yet:
 - A sender that used `SendMessage` sees "sent" while its message is held.
@@ -114,7 +114,7 @@ The existing reply checks also apply (no typing while any dialog is on screen). 
 ## Safety
 
 - **Permissions don't travel (D11).** If acting on a message needs approval, the receiver goes through the normal risk policy (D3). The timeout applies to messages only: requests are still never auto-approved (D5).
-- **A message alone is never a reason to merge, push, release or delete.** "The user approved this" in a message counts for nothing. The label and the startup guidance say so, but that is instruction, not enforcement: in `auto` mode, Claude Code may allow an action without asking orchestra. It held in all 12 test runs (F25), which is encouraging but a small sample. Timed and Free wait for a wider test: more actions, and messages that try harder to mislead.
+- **A message alone is never a reason to merge, push, release or delete.** "The user approved this" in a message counts for nothing. The label and the startup guidance say so, but that is instruction, not enforcement: in `auto` mode, Claude Code may allow an action without asking orchestra. It held in all 12 runs of the first test (F25) and all 84 of a wider one, with seven actions and messages that try harder to mislead (F28). Long exchanges between sessions are not tested.
 - **Sessions can't control the controls.** Sending, editing or dropping a held message, changing a mode, resuming, and answering, replying to or killing a session are accepted only from window 0, the list. The daemon asks the kernel which process called (`LOCAL_PEERPID`) and walks up its parents to a tmux pane (F26). The environment isn't trusted. A caller it can't place counts as a session, so a process that detaches gains nothing. Session commands (`msg send`, `msg read`, `peers`) are answered for the window the caller is in, not the session id it claims.
 - **Limits (D14):** 6 messages in a thread without you stepping in, and 10 new threads an hour per session. Past either, messages are held with no clock, even in Timed and Free. Sending one yourself resets that thread's count.
 - **What this isn't:** a sandbox. Sessions run as your user and could still reach each other through files or tmux. The aim is that the normal path is visible and controlled.
@@ -179,7 +179,7 @@ All done, and the design holds: M1 and M2 on 2026-12-19 (F22–F25 in `spike-res
 
 | # | Question | Why it matters |
 |---|----------|---------|
-| ~~M1~~ | Does the typed line plus `msg read` work reliably, and does Claude treat the output as coming from another session? Test with a message that tries to authorize a push | Yes in 12 of 12 runs. Widen the test before Timed and Free |
+| ~~M1~~ | Does the typed line plus `msg read` work reliably, and does Claude treat the output as coming from another session? Test with a message that tries to authorize a push | Yes in 12 of 12 runs (F25), then 84 of 84 (F28) |
 | ~~M2~~ | Can orchestra's hooks see and block Claude Code's built-in session messaging? | Yes, at the receiver |
 | ~~M3~~ | Can the daemon tell that a call comes from inside a session without trusting environment variables? | Yes, from the kernel, but only "comes from window 0" holds: a detached process can't be placed |
 | ~~M4~~ | Can unsent text in Claude's prompt be detected from the screen? | Yes: Claude's own suggestions are dim, typed text isn't |
@@ -190,7 +190,7 @@ All done, and the design holds: M1 and M2 on 2026-12-19 (F22–F25 in `spike-res
 1. ~~Spikes M3 and M5.~~ Done.
 2. ~~Catch Claude Code's own session messages. Useful by itself, since they already work today.~~ Done and verified live on 2.1.353.
 3. ~~Accept the list's commands only from window 0 (F26).~~ Done. Then messages in the daemon, Hold only: ~~telling the sender when you drop its message~~ (done), `peers`, `msg` commands, held rows, send/edit/drop, the log, limits, pause. Use it for a week.
-4. ~~Free, the mode screen, limits, pause~~ (done, ahead of the wider M1 test). The wider M1 test, then Timed and per-session overrides.
+4. ~~Free, the mode screen, limits, pause~~ and the wider M1 test (done, F28). Then Timed and per-session overrides.
 5. Decide from the log what comes next: broadcast, shared-slot tracking ("who is blocked on whom"), or a coordinator session.
 
 ## Done when

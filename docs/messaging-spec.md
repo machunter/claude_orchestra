@@ -162,6 +162,8 @@ Each session is told these exist by orchestra's `SessionStart` hook, on start, r
 
 ## The log
 
+`orchestra msg log` shows it: each message once, with its text and what became of it. `--follow` keeps going, `--short` gives a line each, and a session name shows only its messages.
+
 Every message is appended to `messages.jsonl`: its text, any edit, mode, timings, and what happened (sent by you, sent by timeout, sent freely, edited, dropped with reason, withdrawn). It stays on this machine.
 
 After a week on Hold it should answer:

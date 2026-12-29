@@ -37,6 +37,7 @@ const usage = `orchestra — one place to manage many Claude Code sessions
   orchestra peers                             (inside a session) the other sessions
   orchestra msg send --to <name> "<text>"     (inside a session) ask another session; the user can see it
   orchestra msg read                          (inside a session) read messages from other sessions
+  orchestra msg log [--follow] [session]      show the messages between sessions and what became of them
   orchestra hook <Event>                      hook shim (Claude Code runs this)
   orchestra list [--watch]                    show sessions, most urgent first
   orchestra hooks-json                        print --settings JSON with orchestra's hooks
@@ -273,9 +274,11 @@ func sessionCall(msg proto.Msg) (proto.Result, bool) {
 }
 
 const msgUsage = `usage: orchestra msg read
+       orchestra msg log [--follow] [--short] [-n 20] [session]
        orchestra msg send --to <session> [--kind question|blocker|handoff|reply] "<text>"`
 
-// runMsg is what a session runs to read and write messages.
+// runMsg is what a session runs to read and write messages, and the user to
+// look back at them (log).
 func runMsg(args []string) int {
 	if len(args) == 1 && args[0] == "read" {
 		res, ok := sessionCall(proto.Msg{Type: proto.TypeMsgRead})
@@ -284,6 +287,9 @@ func runMsg(args []string) int {
 		}
 		fmt.Print(res.Text)
 		return 0
+	}
+	if len(args) > 0 && args[0] == "log" {
+		return runMsgLog(args[1:])
 	}
 	if len(args) == 0 || args[0] != "send" {
 		fmt.Fprintln(os.Stderr, msgUsage)

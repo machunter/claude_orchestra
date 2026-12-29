@@ -85,6 +85,7 @@ orchestra list [--watch]           print the sessions, most urgent first
 orchestra shutdown [--force]       close every session and stop orchestra
 orchestra restore [--forget]       reopen the sessions the last shutdown closed
 orchestra upgrade                  switch to this binary; sessions keep running
+orchestra msg log [session]        show messages between sessions (--follow, --short, -n 20)
 ```
 
 State lives in `~/.local/state/orchestra` (or `$ORCHESTRA_HOME`). Set `ORCHESTRA_NOTIFY=off` to turn off notifications.

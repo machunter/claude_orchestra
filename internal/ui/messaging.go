@@ -86,7 +86,7 @@ func (m model) messagingView(w int) string {
 			stDim.Render(pad(how, 12)) + "“" + oneLine(msg.Text) + "”")
 	}
 	line("")
-	line(" " + stDim.Render("esc back to the list · full text of every message: messages.jsonl"))
+	line(" " + stDim.Render("esc back to the list · full text of every message: orchestra msg log"))
 	if m.status != "" {
 		st := m.status
 		if m.statusErr {

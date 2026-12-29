@@ -14,7 +14,7 @@ import (
 // ask is a one-line prompt in the footer for a decision: a deny reason, or
 // the typed "yes" a risky override needs.
 type ask struct {
-	kind    string // askDeny | askOverride
+	kind    string // askDeny | askOverride | askDrop | askReply | askRename
 	session string
 	request string
 	summary string
@@ -24,6 +24,7 @@ type ask struct {
 const (
 	askDeny     = "deny"
 	askOverride = "override"
+	askDrop     = "drop" // request is the message id, summary its sender
 )
 
 // actionable is the selected session's oldest request the list can answer:
@@ -115,6 +116,9 @@ func (m model) updateAsk(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.ask.kind == askReply {
 		return m.updateReply(k)
 	}
+	if m.ask.kind == askRename {
+		return m.updateRename(k)
+	}
 	a := m.ask
 	switch k.String() {
 	case "esc", "ctrl+c":
@@ -124,6 +128,13 @@ func (m model) updateAsk(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		m.ask = nil
 		text := strings.TrimSpace(a.input.Value())
+		if a.kind == askDrop {
+			m.pendingLabel = "dropped the message from " + a.summary + "; it is told"
+			if text != "" {
+				m.pendingLabel += ", with your reason"
+			}
+			return m, m.request("drop", proto.Msg{Type: proto.TypeMsgDrop, ID: a.request, Text: text})
+		}
 		d := proto.Decision{Session: a.session, Request: a.request}
 		switch a.kind {
 		case askDeny:
@@ -166,7 +177,7 @@ func (m model) afterDecide(id string) model {
 	if held > 1 {
 		return m
 	}
-	list := m.sessions()
+	list := m.entries()
 	if next, ok := nextNeedy(list, m.index(), 1); ok && next != id {
 		m.sel = next
 	}
@@ -178,6 +189,11 @@ func (m model) askView(w int) string {
 	switch a.kind {
 	case askReply:
 		return m.replyView(w)
+	case askRename:
+		return ansi.Truncate(" "+stKey.Render("Rename "+a.summary), w, "…") + "\n " + stDim.Render("name: ") + a.input.View() + stDim.Render("   ⏎ rename · esc cancel")
+	case askDrop:
+		head := " " + stUrgent.Render("Drop") + " the message from " + a.summary + "; it is told you dropped it"
+		return ansi.Truncate(head, w, "…") + "\n " + stDim.Render("reason: ") + a.input.View() + stDim.Render("   ⏎ drop · esc cancel")
 	case askDeny:
 		head := " " + stUrgent.Render("Deny") + " " + a.summary
 		return ansi.Truncate(head, w, "…") + "\n " + stDim.Render("reason: ") + a.input.View() + stDim.Render("   ⏎ send · esc cancel")
@@ -189,6 +205,9 @@ func (m model) askView(w int) string {
 
 // keyHints are the footer's keys for what is selected.
 func (m model) keyHints() []string {
+	if msg, ok := m.selectedMessage(); ok {
+		return messageHints(msg)
+	}
 	if _, p, ok := m.actionable(); ok {
 		if p.Risky {
 			return []string{"⏎ attach to approve", "d deny", "! override", "x stop", "tab next", "j/k move"}
@@ -233,5 +252,5 @@ func (m model) keyHints() []string {
 	if m.releasedOnly() {
 		keys = []string{"⏎ answer in session", "x stop"}
 	}
-	return append(keys, "tab next", "j/k move", "K kill", "n new", "q detach", "Q shut down")
+	return append(keys, "tab next", "j/k move", "K kill", "e rename", "n new", "q detach", "Q shut down")
 }

@@ -31,7 +31,9 @@ When you run several Claude sessions at once, most of their waiting time is spen
 - **Nothing is approved behind your back.** If orchestra isn't running or anything goes wrong, Claude shows its own prompt as usual. A request left unanswered for 10 minutes goes back to Claude's prompt.
 - **Replies and choices.** `r` types a reply into a session, `1`–`9` picks a numbered option, and `x` interrupts.
 - **Notifications.** A desktop notification on macOS when sessions start needing you, and a badge in tmux's status line.
-- **Shutdown, restore and upgrades.** `Q` closes everything; `orchestra restore` reopens the sessions with their conversations. `orchestra upgrade` swaps in a new build without closing any session.
+- **Sessions can ask each other.** A session finds the others with `orchestra peers` and writes to one with `orchestra msg send`. By default every message is held until you send or drop it. `M` switches to free mode, where new messages go out by themselves, within limits, and `P` pauses them all. Free mode is new: how well sessions resist a misleading message from another has only had a small test, so keep to hold for sessions that can push or delete without asking you.
+- **Only you decide.** Approving, replying and sending held messages work only from the list: orchestra refuses those commands from a session.
+- **Shutdown, restore and upgrades.** `Q` closes everything; `orchestra restore` reopens the sessions with their conversations. If tmux dies, orchestra offers to restore the sessions it lost. `orchestra upgrade` swaps in a new build without closing any session.
 
 Orchestra never edits `~/.claude/settings.json`. It starts each session with its own hooks through `claude --settings`, and your own hooks and permission rules keep working.
 
@@ -68,7 +70,9 @@ After pulling a new version: `go build -o orchestra ./cmd/orchestra && ./orchest
 | `r`, `1`–`9` | Reply, or pick a numbered option |
 | `x` / `K` | Interrupt / kill |
 | `m` | Mark seen |
-| `n` | New session |
+| `e` | Rename the session |
+| `M` / `P` | Messages between sessions: hold or free / pause them |
+| `n` | New session; `ctrl-o` in the Folder field browses the filesystem |
 | `q` | Leave the list; everything keeps running |
 | `Q` | Shut down orchestra and close every session |
 
@@ -85,20 +89,15 @@ orchestra upgrade                  switch to this binary; sessions keep running
 
 State lives in `~/.local/state/orchestra` (or `$ORCHESTRA_HOME`). Set `ORCHESTRA_NOTIFY=off` to turn off notifications.
 
-## In progress
+## Showing other tools' work
 
-On the [`session-messaging`](https://github.com/machunter/claude_orchestra/tree/session-messaging) branch:
-
-- Sessions ask each other questions (`orchestra peers`, `orchestra msg send`). Every message is held until you send or drop it.
-- Only the list can approve, send or reply: a session can't do it for itself, even through orchestra's socket.
-- If tmux dies, orchestra offers to restore the sessions it lost.
-
-The design is in [`docs/messaging-spec.md`](https://github.com/machunter/claude_orchestra/blob/session-messaging/docs/messaging-spec.md) on that branch.
+A tool that runs work for a session can show it on the session's row, by keeping a small file in `$ORCHESTRA_HOME/links/`. The format is in [`docs/architecture.md`](docs/architecture.md#11-links-from-other-tools).
 
 ## Docs
 
 - [`docs/ux-spec.md`](docs/ux-spec.md): what orchestra is for, and the decisions behind it
 - [`docs/architecture.md`](docs/architecture.md): how it works
+- [`docs/messaging-spec.md`](docs/messaging-spec.md): messages between sessions, what is built and what is not
 - [`docs/spike-results.md`](docs/spike-results.md): what testing against Claude Code found
 
 ## License

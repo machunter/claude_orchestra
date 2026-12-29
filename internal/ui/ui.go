@@ -131,6 +131,7 @@ type model struct {
 	ask       *ask     // deny reason or override confirmation
 	// pendingLabel is the status shown once the in-flight decision succeeds.
 	pendingLabel string
+	messaging    bool // showing the messaging screen (M)
 }
 
 // confirm is the shutdown question. With busy sessions a stray y must not
@@ -149,8 +150,8 @@ func (m model) Init() tea.Cmd { return tick() }
 func (m model) sessions() []proto.SessionView { return m.snap.Sessions }
 
 func (m model) index() int {
-	for i, s := range m.sessions() {
-		if s.ID == m.sel {
+	for i, e := range m.entries() {
+		if e.id == m.sel {
 			return i
 		}
 	}
@@ -158,8 +159,10 @@ func (m model) index() int {
 }
 
 func (m model) selected() (proto.SessionView, bool) {
-	if i := m.index(); i >= 0 {
-		return m.sessions()[i], true
+	for _, s := range m.sessions() {
+		if s.ID == m.sel {
+			return s, true
+		}
 	}
 	return proto.SessionView{}, false
 }
@@ -180,8 +183,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus("reconnected to daemon", false)
 		}
 		m.connected, m.everConn = true, true
-		if m.index() < 0 && len(m.sessions()) > 0 {
-			m.sel = m.sessions()[0].ID
+		if list := m.entries(); m.index() < 0 && len(list) > 0 {
+			m.sel = list[0].id
 		}
 		return m, nil
 	case downMsg:
@@ -212,6 +215,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.ask != nil {
 			return m.updateAsk(msg)
+		}
+		if m.messaging {
+			return m.updateMessaging(msg)
 		}
 		return m.handleKey(msg)
 	}
@@ -254,9 +260,11 @@ func (m model) handleResult(r resultMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "decide":
 		return m.afterDecide(r.id), nil
-	case "reply", "pick", "interrupt", "kill":
+	case "reply", "pick", "interrupt", "kill", "send", "drop", "messaging":
 		m.setStatus(m.pendingLabel, false)
 		m.pendingLabel = ""
+	case "rename":
+		m.setStatus("renamed to "+r.res.Text, false)
 	case "restore":
 		m.setStatus(fmt.Sprintf("restored %d session(s)", r.res.Count), false)
 	case "forget":
@@ -311,13 +319,16 @@ func withoutTMUX(env []string) []string {
 }
 
 func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if next, cmd, ok := m.messageKey(k.String()); ok {
+		return next, cmd
+	}
 	if next, cmd, ok := m.approvalKey(k.String()); ok {
 		return next, cmd
 	}
 	if next, cmd, ok := m.actionKey(k.String()); ok {
 		return next, cmd
 	}
-	list := m.sessions()
+	list := m.entries()
 	i := m.index()
 	switch k.String() {
 	case "ctrl+c":
@@ -343,19 +354,19 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "j", "down":
 		if i+1 < len(list) {
-			m.sel = list[i+1].ID
+			m.sel = list[i+1].id
 		}
 	case "k", "up":
 		if i > 0 {
-			m.sel = list[i-1].ID
+			m.sel = list[i-1].id
 		}
 	case "g", "home":
 		if len(list) > 0 {
-			m.sel = list[0].ID
+			m.sel = list[0].id
 		}
 	case "G", "end":
 		if len(list) > 0 {
-			m.sel = list[len(list)-1].ID
+			m.sel = list[len(list)-1].id
 		}
 	case "tab", "shift+tab":
 		step := 1
@@ -377,6 +388,11 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.request("attach", proto.Msg{Type: proto.TypeAttach, ID: s.ID})
+	case "M":
+		m.messaging = true
+		m.setStatus("", false)
+	case "P":
+		return m.togglePause()
 	case "m":
 		if s, ok := m.selected(); ok {
 			return m, m.request("ack", proto.Msg{Type: proto.TypeAck, ID: s.ID})
@@ -393,13 +409,14 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// nextNeedy finds the next session (wrapping) that needs the user: Blocked, Asking or Done.
-func nextNeedy(list []proto.SessionView, from, step int) (string, bool) {
+// nextNeedy finds the next row (wrapping) that needs the user: a Blocked, Asking
+// or Done session, or a held message.
+func nextNeedy(list []entry, from, step int) (string, bool) {
 	n := len(list)
 	for k := 1; k <= n; k++ {
 		j := ((from+step*k)%n + n) % n
-		if needy(list[j].State) {
-			return list[j].ID, true
+		if list[j].needy() {
+			return list[j].id, true
 		}
 	}
 	return "", false
@@ -412,6 +429,7 @@ func needy(state string) bool { return state == "blocked" || state == "asking" |
 type form struct {
 	inputs []textinput.Model
 	focus  int
+	browse *browser // set: picking the folder from the filesystem
 }
 
 const (
@@ -444,7 +462,22 @@ func newForm(dir string) *form {
 
 func (m model) updateForm(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	f := m.form
+	if f.browse != nil {
+		return m.updateBrowse(k)
+	}
 	switch k.String() {
+	case "ctrl+o":
+		if f.focus != fFolder {
+			return m, nil
+		}
+		b, err := newBrowser(f.inputs[fFolder].Value(), m.o.Cwd)
+		if err != nil {
+			m.setStatus(err.Error(), true)
+			return m, nil
+		}
+		f.browse = b
+		m.setStatus("", false)
+		return m, nil
 	case "esc", "ctrl+c":
 		m.form = nil
 		return m, nil
@@ -504,6 +537,18 @@ func parseMode(s string) (string, error) {
 
 // expandDir turns ~ and relative paths into an absolute folder that exists.
 func expandDir(p, base string) (string, error) {
+	p, err := absDir(p, base)
+	if err != nil {
+		return "", err
+	}
+	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("not a folder: %s", p)
+	}
+	return p, nil
+}
+
+// absDir turns ~ and relative paths into an absolute one, which may not exist.
+func absDir(p, base string) (string, error) {
 	p = strings.TrimSpace(p)
 	if p == "" {
 		return "", errors.New("folder is required")
@@ -518,11 +563,7 @@ func expandDir(p, base string) (string, error) {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(base, p)
 	}
-	p = filepath.Clean(p)
-	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
-		return "", fmt.Errorf("not a folder: %s", p)
-	}
-	return p, nil
+	return filepath.Clean(p), nil
 }
 
 // ---- view ----
@@ -551,7 +592,12 @@ func (m model) View() string {
 			need++
 		}
 	}
-	right := fmt.Sprintf("%d sessions · %d need you", len(m.sessions()), need)
+	for _, msg := range m.snap.Messages {
+		if msg.Status == proto.MsgHeld {
+			need++
+		}
+	}
+	right := messagingLabel(m.snap.Messaging) + fmt.Sprintf(" · %d sessions · %d need you", len(m.sessions()), need)
 	if !m.connected {
 		right = stErr.Render("daemon not running — retrying")
 	}
@@ -562,15 +608,20 @@ func (m model) View() string {
 		b.WriteString(m.formView(w))
 		return b.String()
 	}
+	if m.messaging {
+		b.WriteString(m.messagingView(w))
+		return b.String()
+	}
 
 	detail := m.detailView(w)
 	detailH := strings.Count(detail, "\n")
-	listH := max(m.h-2-detailH-3, 3)
+	footer := m.footer(w)
+	listH := max(m.h-2-detailH-3-strings.Count(footer, "\n"), 3) // a second footer line must not push the header off
 	if banner := m.closedBanner(w); banner != "" {
 		b.WriteString(banner + "\n")
 		listH = max(listH-1, 3)
 	}
-	list := m.sessions()
+	list := m.entries()
 	if len(list) == 0 {
 		msg := "  No sessions yet. Press n to start one."
 		if !m.connected && !m.everConn {
@@ -584,7 +635,11 @@ func (m model) View() string {
 		first = i - listH + 1
 	}
 	for i := first; i < len(list) && i < first+listH; i++ {
-		b.WriteString(m.row(list[i], w) + "\n")
+		if list[i].msg != nil {
+			b.WriteString(m.messageRow(*list[i].msg, w) + "\n")
+		} else {
+			b.WriteString(m.row(*list[i].session, w) + "\n")
+		}
 	}
 	for n := min(len(list)-first, listH); n < listH && len(list) > 0; n++ {
 		b.WriteString("\n")
@@ -592,7 +647,7 @@ func (m model) View() string {
 	b.WriteString(stDim.Render(strings.Repeat("─", w)) + "\n")
 	b.WriteString(detail)
 	b.WriteString(stDim.Render(strings.Repeat("─", w)) + "\n")
-	b.WriteString(m.footer(w))
+	b.WriteString(footer)
 	return b.String()
 }
 
@@ -623,11 +678,26 @@ func (m model) row(s proto.SessionView, w int) string {
 	if s.State == "background" {
 		act = spinner(m.now) + " " + act
 	}
+	if l := linkLabel(s.Links); l != "" && w >= 90 {
+		act = stKey.Render(ansi.Truncate(l, actW/2, "…")) + "  " + act
+	}
 	line := head + pad(act, max(actW, 0)) + " " + ageS + " "
 	if s.ID == m.sel {
 		return stSel.Render(line)
 	}
 	return line
+}
+
+// linkLabel is the row's short word on the work other tools run for a session.
+func linkLabel(links []proto.Link) string {
+	if len(links) == 0 {
+		return ""
+	}
+	l := "⟳ " + links[0].String()
+	if n := len(links) - 1; n > 0 {
+		l += fmt.Sprintf(" +%d", n)
+	}
+	return l
 }
 
 func rowActivity(s proto.SessionView) string {
@@ -669,6 +739,9 @@ func rowActivity(s proto.SessionView) string {
 }
 
 func (m model) detailView(w int) string {
+	if msg, ok := m.selectedMessage(); ok {
+		return m.messageDetail(msg, w)
+	}
 	s, ok := m.selected()
 	if !ok {
 		return "\n"
@@ -696,6 +769,13 @@ func (m model) detailView(w int) string {
 		state = "asking (its last message ends with a question)"
 	}
 	line("   " + glyph[s.State] + " " + state + " for " + ago(m.now.Sub(s.Since)))
+	for i, l := range s.Links {
+		if i == 4 && len(s.Links) > 5 {
+			line("   " + stDim.Render(fmt.Sprintf("⟳ … %d more", len(s.Links)-i)))
+			break
+		}
+		line("   " + stKey.Render("⟳ "+l.String()))
+	}
 	for _, p := range s.Pending {
 		where := "waiting for you"
 		if p.Released {
@@ -759,18 +839,29 @@ func (m model) detailView(w int) string {
 	return b.String()
 }
 
-// closedBanner offers to bring back what the last shutdown closed.
+// closedBanner offers to bring back what the last shutdown or crash closed.
 func (m model) closedBanner(w int) string {
 	c := m.snap.Closed
 	if len(c) == 0 {
 		return ""
 	}
 	names := make([]string, len(c))
+	crashed := 0
 	for i, s := range c {
 		names[i] = s.Name
+		if s.Crashed {
+			crashed++
+		}
+	}
+	how := "closed at last shutdown"
+	switch {
+	case crashed == len(c):
+		how = "cut off by a crash"
+	case crashed > 0:
+		how = "closed by a shutdown or crash"
 	}
 	keys := "  " + stKey.Render("ctrl+r") + " restore  " + stKey.Render("ctrl+x") + " forget"
-	text := fmt.Sprintf(" ↺ %d closed at last shutdown: %s", len(c), strings.Join(names, ", "))
+	text := fmt.Sprintf(" ↺ %d %s: %s", len(c), how, strings.Join(names, ", "))
 	return ansi.Truncate(text, max(w-lipgloss.Width(keys), 10), "…") + keys
 }
 
@@ -830,13 +921,20 @@ func (m model) shutdownQuestion() string {
 }
 
 func (m model) formView(w int) string {
+	if m.form.browse != nil {
+		return m.browseView(w)
+	}
 	var b strings.Builder
 	b.WriteString(" " + stTitle.Render("New session") + "\n\n")
 	for _, in := range m.form.inputs {
 		in.Width = max(w-14, 10)
 		b.WriteString("  " + in.View() + "\n")
 	}
-	b.WriteString("\n " + stDim.Render("tab/⏎ next field · ⏎ on the last field or ctrl-s starts it · esc cancels") + "\n")
+	b.WriteString("\n")
+	if m.form.focus == fFolder {
+		b.WriteString(" " + stKey.Render("ctrl-o") + stDim.Render(" browse folders") + "\n")
+	}
+	b.WriteString(" " + stDim.Render("tab/⏎ next field · ⏎ on the last field or ctrl-s starts it · esc cancels") + "\n")
 	if m.status != "" {
 		st := m.status
 		if m.statusErr {

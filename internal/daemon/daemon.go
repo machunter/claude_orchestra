@@ -44,9 +44,20 @@ type Config struct {
 	UIArgv       []string          // the TUI, run in window 0 if the tmux session is missing
 	TrustAfter   time.Duration     // no hook this long after spawn: look for the trust dialog (F5)
 	QuietAfter   time.Duration     // Working and silent this long: check the pane for an interrupt (F10)
-	ClosedFile   string            // where Shutdown lists the sessions it closed; empty disables restore
+	ClosedFile   string            // sessions a shutdown or crash closed, for restore; empty keeps them in memory only
 	AuditLog     string            // every approve, deny and override, appended as JSON lines; empty disables
-	StateFile    string            // owned sessions, saved on exit and recovered on start; empty disables
+	Self         string            // how a session runs orchestra (hook.Command)
+	MessageFile  string            // messages not yet read; empty keeps them in memory only
+	MessageLog   string            // every message and what became of it, appended; empty disables
+	InboxFile    string            // messages the shim saved while no daemon answered
+	StateFile    string            // owned sessions, saved as they change and recovered on start; empty disables
+
+	LinksDir string // files from other tools about work they run for sessions; empty disables
+
+	// PeerPID names the process behind a connection, so the list's commands
+	// are taken only from window 0 (F26). Nil turns the checks off (tests).
+	PeerPID   func(net.Conn) (int, error)
+	ParentPID func(int) (int, error) // nil: the system's (ParentPID)
 
 	// Notify shows a desktop notification when sessions start needing you
 	// (nil disables). Calls are batched: at most one per NotifyEvery.
@@ -60,7 +71,11 @@ type Tmux interface {
 	NewWindow(name, cwd string, env map[string]string, argv []string) (string, error)
 	SelectWindow(win string) error
 	Capture(win string) (string, error)
+	CaptureStyled(win string) (string, error)
+	PaneWindows() (map[int]string, error) // process id → window
+	UIWindow() (string, error)            // window 0, the list's
 	Windows() (map[string]bool, error)
+	ServerID() (string, error) // empty: no server
 	KillServer() error
 	SessionWindows() ([]tmux.Window, error)
 	Tag(win, id string) error
@@ -68,6 +83,7 @@ type Tmux interface {
 	SendText(win, text string) error
 	Paste(win, text string) error
 	KillWindow(win string) error
+	RenameWindow(win, name string) error
 	SetOption(win, name, value string) error
 	ActiveWindow() (win string, attached bool)
 }
@@ -139,11 +155,23 @@ type Server struct {
 	log      *os.File
 	ctx      context.Context
 	stop     context.CancelFunc
-	closed   []proto.Closed       // closed by the last shutdown, not yet restored
-	closing  bool                 // Shutdown closed tmux: no sessions to save
-	escAt    map[string]time.Time // session → last interrupt, to space out Escapes
-	removed  map[string]time.Time // killed sessions: their late hooks are ignored
-	present  chan proto.Snapshot  // latest snapshot for the badge and notifications
+	closed   []proto.Closed       // closed by a shutdown or crash, not yet restored
+	died     map[string]time.Time // session → when it ended without the user asking (see crash.go)
+	saveMu   sync.Mutex           // one saveState at a time
+	saved    []byte               // what StateFile holds, to skip writes that change nothing
+	messages []proto.Message      // held, queued or delivered but unread; oldest first
+	nextMsg  int
+	mode     msgMode                 // hold or free, paused, and what the limits counted
+	recent   []proto.Message         // the last messages delivered, shortened, for the list
+	waits    map[string]string       // receiver ready for its messages → why they are not in yet (deliver)
+	anyway   map[string]time.Time    // message → start of the question you said to deliver it over
+	sendMu   sync.Mutex              // one round of deliveries at a time
+	keepFile bool                    // recover could not read tmux: leave StateFile for the next start
+	closing  bool                    // Shutdown closed tmux: no sessions to save
+	escAt    map[string]time.Time    // session → last interrupt, to space out Escapes
+	removed  map[string]time.Time    // killed sessions: their late hooks are ignored
+	links    map[string][]proto.Link // session → work other tools run for it (LinksDir)
+	present  chan proto.Snapshot     // latest snapshot for the badge and notifications
 }
 
 // waiter is a held PermissionRequest hook.
@@ -167,7 +195,9 @@ func New(cfg Config) *Server {
 		quiet:    map[string]int{},
 		closed:   loadClosed(cfg.ClosedFile),
 		escAt:    map[string]time.Time{},
+		anyway:   map[string]time.Time{},
 		removed:  map[string]time.Time{},
+		died:     map[string]time.Time{},
 		present:  make(chan proto.Snapshot, 1),
 	}
 }
@@ -198,6 +228,13 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	ctx, s.stop = context.WithCancel(ctx)
 	defer s.stop()
 	s.ctx = ctx
+	s.loadMessages()
+	if s.cfg.LinksDir != "" {
+		if err := os.MkdirAll(s.cfg.LinksDir, 0o700); err != nil {
+			s.logf("links: %v", err)
+		}
+		s.refreshLinks()
+	}
 	if n := s.recover(); n > 0 {
 		s.logf("recovered %d session(s) from tmux", n)
 		s.mu.Lock()
@@ -210,6 +247,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			s.startTail(id, p)
 		}
 	}
+	s.saveState()
 	defer s.saveState() // runs after the accept loop ends: an upgrade's SIGTERM, or Shutdown
 	if s.cfg.EventLog != "" {
 		f, err := os.OpenFile(s.cfg.EventLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -252,9 +290,9 @@ func (s *Server) ticker(ctx context.Context) {
 }
 
 func (s *Server) tick() {
+	changed := s.refreshLinks()
 	s.mu.Lock()
 	now := s.cfg.Now()
-	changed := false
 	for id, sess := range s.sessions {
 		next := state.Apply(sess, state.Event{Kind: state.Tick, At: now}, s.cfg.State)
 		if next.State != sess.State || next.Activity != sess.Activity {
@@ -269,6 +307,9 @@ func (s *Server) tick() {
 	if s.cfg.Tmux != nil {
 		s.checkPanes(now)
 	}
+	s.collectInbox()
+	s.deliver()
+	s.saveState() // a crash gives no warning, so the file is kept current
 }
 
 // Screen text that only shows while Claude is busy (checked on 2.1.346).
@@ -278,6 +319,13 @@ const busyMarker = "esc to interrupt"
 // folder trust dialog (F5) and interrupts before any output (F10).
 func (s *Server) checkPanes(now time.Time) {
 	wins, err := s.cfg.Tmux.Windows()
+	// Asked after Windows: if the server is still the same one, a missing
+	// window really was closed on its own.
+	if server, serr := s.cfg.Tmux.ServerID(); serr != nil {
+		return
+	} else if s.collectCrashed(server, now) {
+		s.broadcast()
+	}
 	type probe struct {
 		id, win string
 		trust   bool
@@ -304,6 +352,7 @@ func (s *Server) checkPanes(now time.Time) {
 	s.mu.Unlock()
 
 	for _, id := range gone {
+		s.noteDeath(id, "", now)
 		s.apply(id, state.Event{Kind: state.SessionEnd, At: now})
 		s.release(id, "", "", true)
 	}
@@ -371,39 +420,13 @@ func (s *Server) handle(conn net.Conn) {
 		conn.Close()
 		s.Shutdown()
 	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck, proto.TypeRestore, proto.TypeForget, proto.TypeDecide,
-		proto.TypeReply, proto.TypePick, proto.TypeInterrupt, proto.TypeKill:
+		proto.TypeReply, proto.TypePick, proto.TypeInterrupt, proto.TypeKill, proto.TypeRename,
+		proto.TypeMsgIn, proto.TypeMsgSend, proto.TypeMsgDrop, proto.TypeMsgRead, proto.TypePeers, proto.TypeMsgNew, proto.TypeMsgMode:
 		defer conn.Close()
 		var res proto.Result
-		var err error
-		switch msg.Type {
-		case proto.TypeSpawn:
-			if msg.Spawn == nil {
-				err = errors.New("spawn: missing request")
-				break
-			}
-			res.ID, err = s.Spawn(*msg.Spawn)
-		case proto.TypeAttach:
-			err = s.Attach(msg.ID)
-		case proto.TypeAck:
-			err = s.Ack(msg.ID)
-		case proto.TypeRestore:
-			res.Count, err = s.Restore()
-		case proto.TypeForget:
-			err = s.Forget()
-		case proto.TypeDecide:
-			if msg.Decide == nil {
-				err = errors.New("decide: missing decision")
-				break
-			}
-			err = s.Answer(*msg.Decide)
-		case proto.TypeReply:
-			err = s.Reply(msg.ID, msg.Text)
-		case proto.TypePick:
-			err = s.Pick(msg.ID, msg.Option)
-		case proto.TypeInterrupt:
-			err = s.Interrupt(msg.ID)
-		case proto.TypeKill:
-			err = s.Kill(msg.ID)
+		err := s.fromList(msg.Type, conn)
+		if err == nil {
+			err = s.command(conn, msg, &res)
 		}
 		res.OK = err == nil
 		if err != nil {
@@ -413,6 +436,65 @@ func (s *Server) handle(conn net.Conn) {
 	default:
 		conn.Close()
 	}
+}
+
+// command runs one of the request-and-result commands.
+func (s *Server) command(conn net.Conn, msg proto.Msg, res *proto.Result) error {
+	var err error
+	switch msg.Type {
+	case proto.TypeSpawn:
+		if msg.Spawn == nil {
+			err = errors.New("spawn: missing request")
+			break
+		}
+		res.ID, err = s.Spawn(*msg.Spawn)
+	case proto.TypeAttach:
+		err = s.Attach(msg.ID)
+	case proto.TypeAck:
+		err = s.Ack(msg.ID)
+	case proto.TypeRestore:
+		res.Count, err = s.Restore()
+	case proto.TypeForget:
+		err = s.Forget()
+	case proto.TypeDecide:
+		if msg.Decide == nil {
+			err = errors.New("decide: missing decision")
+			break
+		}
+		err = s.Answer(*msg.Decide)
+	case proto.TypeReply:
+		err = s.Reply(msg.ID, msg.Text)
+	case proto.TypePick:
+		err = s.Pick(msg.ID, msg.Option)
+	case proto.TypeInterrupt:
+		err = s.Interrupt(msg.ID)
+	case proto.TypeMsgIn:
+		if msg.In == nil {
+			err = errors.New("msg-in: missing message")
+			break
+		}
+		res.ID, err = s.FileMessage(*msg.In)
+	case proto.TypeMsgSend:
+		err = s.SendHeld(msg.ID)
+	case proto.TypeMsgDrop:
+		err = s.DropMessage(msg.ID, msg.Text)
+	case proto.TypeKill:
+		err = s.Kill(msg.ID)
+	case proto.TypeRename:
+		res.Text, err = s.Rename(msg.ID, msg.Text)
+	case proto.TypeMsgRead:
+		res.Text, err = s.ReadMessages(s.callerSession(conn, msg.OrchestraID))
+	case proto.TypePeers:
+		res.Peers = s.Peers(s.callerSession(conn, msg.OrchestraID))
+	case proto.TypeMsgNew:
+		var m proto.Message
+		if m, err = s.newMessage(s.callerSession(conn, msg.OrchestraID), msg.To, msg.Kind, msg.Text); err == nil {
+			res.ID, res.Text = m.ID, s.fate(m)
+		}
+	case proto.TypeMsgMode:
+		err = s.SetMessaging(msg.Text)
+	}
+	return err
 }
 
 func (s *Server) logEvent(msg proto.Msg) {
@@ -490,6 +572,9 @@ func (s *Server) handleHook(conn net.Conn, r *bufio.Reader, msg proto.Msg) {
 		}
 		// Apply first, then release held hooks: the state machine must match
 		// the tool call that ran before the released hook's close arrives.
+		if kind == state.SessionEnd {
+			s.noteDeath(id, p.Reason, now)
+		}
 		s.apply(id, e)
 		switch kind {
 		case state.PostTool:
@@ -666,7 +751,15 @@ func (s *Server) apply(id string, e state.Event) {
 func (s *Server) Snapshot() proto.Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	snap := proto.Snapshot{Type: "snapshot", At: s.cfg.Now(), Sessions: []proto.SessionView{}, Closed: slices.Clone(s.closed)}
+	snap := proto.Snapshot{Type: "snapshot", At: s.cfg.Now(), Sessions: []proto.SessionView{}, Closed: slices.Clone(s.closed), Messaging: s.messaging()}
+	for _, m := range s.messages {
+		if m.Status != proto.MsgDelivered {
+			if m.Status == proto.MsgQueued {
+				m.Wait, m.CanForce = s.waitsFor(m)
+			}
+			snap.Messages = append(snap.Messages, m)
+		}
+	}
 	list := make([]state.Session, 0, len(s.sessions))
 	for _, sess := range s.sessions {
 		list = append(list, sess)
@@ -690,6 +783,7 @@ func (s *Server) Snapshot() proto.Snapshot {
 			ID: sess.ID, Name: name, Goal: sess.Goal, Window: sess.Window, Recent: sess.Recent, Host: s.cfg.Host, Cwd: sess.Cwd, State: sess.State.String(), Since: sess.Since,
 			Activity: sess.Activity, LastMessage: sess.LastMessage, AskingHeuristic: sess.AskingHeuristic,
 			PermissionMode: sess.PermissionMode, Model: sess.Model, Owned: sess.Owned,
+			Links: s.links[sess.ID],
 		}
 		for _, t := range sess.Background {
 			v.Background = append(v.Background, proto.TaskView{What: t.What, Label: t.Label, Since: t.Since})

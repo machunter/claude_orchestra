@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -123,6 +124,41 @@ func (d Driver) Capture(win string) (string, error) {
 	return string(out), err
 }
 
+// CaptureStyled is Capture with the colour and style codes kept.
+func (d Driver) CaptureStyled(win string) (string, error) {
+	out, err := d.R.Run("capture-pane", "-e", "-p", "-t", win)
+	return string(out), err
+}
+
+// PaneWindows maps the process each window started to that window.
+func (d Driver) PaneWindows() (map[int]string, error) {
+	out, err := d.R.Run("list-panes", "-s", "-t", "="+Session, "-F", "#{pane_pid} #{window_id}")
+	if err != nil {
+		return nil, err
+	}
+	m := map[int]string{}
+	for _, l := range strings.Split(string(out), "\n") {
+		pid, win, ok := strings.Cut(strings.TrimSpace(l), " ")
+		if n, err := strconv.Atoi(pid); ok && err == nil {
+			m[n] = win
+		}
+	}
+	return m, nil
+}
+
+// UIWindow is the id of window 0, where the list runs.
+func (d Driver) UIWindow() (string, error) {
+	out, err := d.R.Run("display-message", "-p", "-t", "="+Session+":0", "#{window_id}")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(id, "@") {
+		return "", fmt.Errorf("tmux display-message: unexpected output %q", id)
+	}
+	return id, nil
+}
+
 // Windows returns the ids of every live window in the orchestra session.
 func (d Driver) Windows() (map[string]bool, error) {
 	out, err := d.R.Run("list-windows", "-t", "="+Session, "-F", "#{window_id}")
@@ -137,6 +173,25 @@ func (d Driver) Windows() (map[string]bool, error) {
 		ws[l] = true
 	}
 	return ws, nil
+}
+
+// ServerID identifies the running tmux server: it changes when the server is
+// restarted. It is empty when no server holds the orchestra session; an error
+// means tmux could not tell.
+func (d Driver) ServerID() (string, error) {
+	out, err := d.R.Run("list-sessions", "-F", "#{session_name}\t#{pid}-#{start_time}")
+	if err != nil {
+		if m := err.Error(); strings.Contains(m, "no server running") || strings.Contains(m, "error connecting") {
+			return "", nil
+		}
+		return "", err
+	}
+	for _, l := range strings.Split(string(out), "\n") {
+		if name, id, ok := strings.Cut(strings.TrimSpace(l), "\t"); ok && name == Session {
+			return id, nil
+		}
+	}
+	return "", nil
 }
 
 // SendKeys presses tmux keys (Enter, Escape, Down, a digit…) in win.
@@ -177,6 +232,12 @@ func (d Driver) Paste(win, text string) error {
 // KillWindow closes win and the program in it.
 func (d Driver) KillWindow(win string) error {
 	_, err := d.R.Run("kill-window", "-t", win)
+	return err
+}
+
+// RenameWindow changes the name win has in the status line.
+func (d Driver) RenameWindow(win, name string) error {
+	_, err := d.R.Run("rename-window", "-t", win, name)
 	return err
 }
 

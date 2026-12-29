@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 
+	"orchestra/internal/hook"
+
 	"orchestra/internal/proto"
 	"orchestra/internal/state"
 )
@@ -71,18 +73,22 @@ func (s *Server) Spawn(req proto.SpawnReq) (string, error) {
 	now := s.cfg.Now()
 	delete(s.removed, id) // resuming a session killed earlier
 	s.sessions[id] = state.Session{
-		ID: id, Name: name, Goal: goal, Cwd: req.Cwd, Owned: true,
+		ID: id, Name: name, Goal: goal, Cwd: req.Cwd, StartCwd: req.Cwd, Owned: true,
 		Model: req.Model, PermissionMode: req.PermissionMode, State: state.Starting, Since: now,
 	}
 	s.mu.Unlock()
 
 	win, err := s.cfg.Tmux.NewWindow(name, req.Cwd, env, argv)
+	server := ""
+	if err == nil {
+		server, _ = s.cfg.Tmux.ServerID()
+	}
 	s.mu.Lock()
 	if err != nil {
 		delete(s.sessions, id)
 	} else {
 		sess := s.sessions[id]
-		sess.Window = win
+		sess.Window, sess.Server = win, server
 		s.sessions[id] = sess
 	}
 	if err == nil {
@@ -93,6 +99,7 @@ func (s *Server) Spawn(req proto.SpawnReq) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	s.saveState()
 	return id, nil
 }
 
@@ -125,6 +132,65 @@ func (s *Server) Ack(id string) error {
 	}
 	s.apply(id, state.Event{Kind: state.Ack, At: s.cfg.Now()})
 	return nil
+}
+
+// Rename gives a session a new name and returns it as stored (see slug). Names
+// address messages, so one that another open session has is refused, and
+// messages from or to this session follow the change.
+func (s *Server) Rename(id, name string) (string, error) {
+	name = slug(name, 24)
+	if name == "" {
+		return "", errors.New("a name needs a letter or a digit")
+	}
+	s.spawnMu.Lock() // a session being spawned gets its window with the name it has now
+	defer s.spawnMu.Unlock()
+	s.mu.Lock()
+	sess, ok := s.sessions[id]
+	taken := false
+	for other, o := range s.sessions {
+		taken = taken || other != id && o.State != state.Ended && o.Name == name
+	}
+	s.mu.Unlock()
+	switch {
+	case !ok:
+		return "", fmt.Errorf("no session %s", id)
+	case taken:
+		return "", fmt.Errorf("another session is called %s", name)
+	case sess.Name == name:
+		return name, nil
+	}
+	if sess.Window != "" && sess.State != state.Ended {
+		if err := s.cfg.Tmux.RenameWindow(sess.Window, name); err != nil {
+			return "", err
+		}
+	}
+	s.mu.Lock()
+	sess, ok = s.sessions[id] // it may have changed or gone meanwhile
+	if !ok {
+		s.mu.Unlock()
+		return "", fmt.Errorf("no session %s", id)
+	}
+	sess.Name = name
+	s.sessions[id] = sess
+	changed := false
+	for i := range s.messages {
+		m := &s.messages[i]
+		if m.FromID == id {
+			m.From, changed = name, true
+		}
+		if m.To == id {
+			m.ToName, changed = name, true
+		}
+	}
+	if changed {
+		if err := s.saveMessages(); err != nil {
+			s.logf("rename: save messages: %v", err)
+		}
+	}
+	s.mu.Unlock()
+	s.broadcast()
+	s.saveState()
+	return name, nil
 }
 
 // sessionName is the requested name, else a slug of the prompt, else the folder.
@@ -216,6 +282,10 @@ func HookSettings(exe string, approvalTimeout time.Duration) []byte {
 		}
 		hooks[ev] = []any{map[string]any{"hooks": []any{h}}}
 	}
-	out, _ := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
+	// Reading messages the user already let through needs no second approval.
+	// Nor does writing one: it is held for the user anyway.
+	self := hook.Command(exe)
+	allow := map[string]any{"allow": []string{"Bash(" + self + " msg read)", "Bash(" + self + " peers)", "Bash(" + self + " msg send:*)"}}
+	out, _ := json.MarshalIndent(map[string]any{"hooks": hooks, "permissions": allow}, "", "  ")
 	return append(out, '\n')
 }

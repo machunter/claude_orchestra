@@ -23,7 +23,15 @@ const (
 	TypeReply     = "reply"     // type Text into session ID's prompt and press Enter; replies Result
 	TypePick      = "pick"      // choose Option (1-based) in session ID's question; replies Result
 	TypeInterrupt = "interrupt" // press Escape in session ID; replies Result
+	TypeMsgIn     = "msg-in"    // from the hook shim: a message another session sent to OrchestraID; replies Result
+	TypeMsgSend   = "msg-send"  // deliver held message ID; replies Result
+	TypeMsgDrop   = "msg-drop"  // discard message ID, Text the reason for its sender; replies Result
+	TypeMsgRead   = "msg-read"  // OrchestraID's delivered messages, as Result.Text; they are then gone
 	TypeKill      = "kill"      // close session ID's window, or drop an ended session; replies Result
+	TypeRename    = "rename"    // call session ID Text; replies Result with the name it got as Text
+	TypePeers     = "peers"     // the other open sessions, as Result.Peers
+	TypeMsgNew    = "msg-new"   // the calling session writes Text to session To (a name); replies Result with the id, and what became of it as Text
+	TypeMsgMode   = "msg-mode"  // set the message controls to Text, a Mode constant; replies Result
 )
 
 // Msg is the first line every connection sends.
@@ -35,8 +43,85 @@ type Msg struct {
 	ID          string          `json:"id,omitempty"`           // session, for attach/ack
 	Spawn       *SpawnReq       `json:"spawn,omitempty"`
 	Decide      *Decision       `json:"decide,omitempty"`
-	Text        string          `json:"text,omitempty"`   // reply
+	Text        string          `json:"text,omitempty"`   // reply, rename
 	Option      int             `json:"option,omitempty"` // pick, 1-based
+	In          *Incoming       `json:"in,omitempty"`     // msg-in
+	To          string          `json:"to,omitempty"`     // msg-new: the receiver's name
+	Kind        string          `json:"kind,omitempty"`   // msg-new: one of MsgKinds
+}
+
+// Incoming is a message Claude Code was about to hand to a session, caught by
+// the hook shim. Key makes filing it twice harmless.
+type Incoming struct {
+	Key    string    `json:"key"`
+	To     string    `json:"to"` // orchestra session id
+	Prompt string    `json:"prompt"`
+	At     time.Time `json:"at"`
+}
+
+// CrossSessionTag starts a prompt that is really a message from another Claude
+// session on this machine (F22).
+const CrossSessionTag = "<cross-session-message"
+
+// Message statuses.
+const (
+	MsgHeld      = "held"      // waiting for you
+	MsgQueued    = "queued"    // sent, by you or by Free; waiting for the receiver to be between turns
+	MsgDelivered = "delivered" // the receiver was told to read it
+)
+
+// Settings of the message controls (TypeMsgMode).
+const (
+	ModeHold   = "hold"   // every new message waits for the user
+	ModeFree   = "free"   // new messages go out by themselves, within limits
+	ModePause  = "pause"  // nothing goes in, in either mode
+	ModeResume = "resume" // end a pause
+)
+
+// Messaging is the message controls, and what was delivered lately.
+type Messaging struct {
+	Mode   string    `json:"mode"` // ModeHold or ModeFree
+	Paused bool      `json:"paused,omitempty"`
+	Recent []Message `json:"recent,omitempty"` // oldest first, text shortened; lost on a restart
+}
+
+// MsgKinds are what a message can be. They help you scan; the rules are the same.
+var MsgKinds = []string{"question", "blocker", "handoff", "reply"}
+
+// KindDropped marks orchestra's note to a sender that the user dropped its
+// message. Sessions can't send this kind.
+const KindDropped = "dropped"
+
+// MaxMsgText is the longest message; longer material goes in a file it points to.
+const MaxMsgText = 4000
+
+// Peer is another session, as a session sees it: no transcript, no last message.
+type Peer struct {
+	Name  string `json:"name"`
+	Cwd   string `json:"cwd"`
+	State string `json:"state"`
+	Goal  string `json:"goal,omitempty"`
+}
+
+// Message is one session's message to another.
+type Message struct {
+	ID       string    `json:"id"`
+	Key      string    `json:"key,omitempty"`
+	From     string    `json:"from"`                // name to show
+	FromID   string    `json:"from_id,omitempty"`   // orchestra session, if it is one
+	FromAddr string    `json:"from_addr,omitempty"` // where Claude's SendMessage reaches the sender
+	To       string    `json:"to"`                  // orchestra session id
+	ToName   string    `json:"to_name"`
+	Kind     string    `json:"kind,omitempty"` // empty for a message Claude Code sent
+	Text     string    `json:"text"`
+	At       time.Time `json:"at"`
+	Status   string    `json:"status"`
+	Free     bool      `json:"free,omitempty"`     // sent by Free mode, not by the user
+	HeldWhy  string    `json:"held_why,omitempty"` // the limit that held it in Free
+
+	// Set in snapshots, for queued messages.
+	Wait     string `json:"wait,omitempty"`      // what it waits for, e.g. "waiting for you to answer api"
+	CanForce bool   `json:"can_force,omitempty"` // msg-send again delivers it over the receiver's question
 }
 
 // Behaviors and scopes of a Decision.
@@ -80,6 +165,7 @@ type Closed struct {
 	PermissionMode string    `json:"permission_mode,omitempty"`
 	Transcript     string    `json:"transcript,omitempty"` // none: it never got a prompt, so it restarts fresh
 	ClosedAt       time.Time `json:"closed_at"`
+	Crashed        bool      `json:"crashed,omitempty"` // tmux died under it, rather than a shutdown
 }
 
 // Result answers spawn, attach, ack, restore and forget.
@@ -88,6 +174,8 @@ type Result struct {
 	ID    string `json:"id,omitempty"`
 	Count int    `json:"count,omitempty"` // restore: sessions resumed
 	Error string `json:"error,omitempty"`
+	Text  string `json:"text,omitempty"` // msg-read, msg-new, rename
+	Peers []Peer `json:"peers,omitempty"`
 }
 
 // Decisions the daemon can return for a PermissionRequest.
@@ -166,6 +254,26 @@ type SessionView struct {
 	Pending         []PendingView `json:"pending,omitempty"`
 	Recent          []string      `json:"recent,omitempty"`     // last tool calls, newest last
 	Background      []TaskView    `json:"background,omitempty"` // background shells and agents still running
+	Links           []Link        `json:"links,omitempty"`      // work other tools run for it, running first
+}
+
+// Link is work another tool runs for a session, such as a loop.
+type Link struct {
+	Label  string `json:"label"`
+	State  string `json:"state,omitempty"` // the tool's own word; "running" is the normal one
+	Detail string `json:"detail,omitempty"`
+}
+
+// String is the link on one line: its label, its state unless running, its detail.
+func (l Link) String() string {
+	s := l.Label
+	if l.State != "" && l.State != "running" {
+		s += " · " + l.State
+	}
+	if l.Detail != "" {
+		s += " · " + l.Detail
+	}
+	return s
 }
 
 // TaskView is a background shell or agent a session launched.
@@ -177,10 +285,12 @@ type TaskView struct {
 
 // Snapshot is the daemon's full state, sent to list/subscribe clients.
 type Snapshot struct {
-	Type     string        `json:"type"` // "snapshot"
-	At       time.Time     `json:"at"`
-	Sessions []SessionView `json:"sessions"`
-	Closed   []Closed      `json:"closed,omitempty"` // closed by the last shutdown, not yet restored
+	Type      string        `json:"type"` // "snapshot"
+	At        time.Time     `json:"at"`
+	Sessions  []SessionView `json:"sessions"`
+	Closed    []Closed      `json:"closed,omitempty"`   // closed by the last shutdown, not yet restored
+	Messages  []Message     `json:"messages,omitempty"` // held or queued, oldest first
+	Messaging Messaging     `json:"messaging"`
 }
 
 // IsQuestion reports whether the item asks the user to pick an option

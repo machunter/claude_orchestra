@@ -18,6 +18,9 @@ import (
 // askReply is the footer prompt for a reply typed from the list.
 const askReply = "reply"
 
+// askRename is the footer prompt for a session's new name.
+const askRename = "rename"
+
 // editorDoneMsg reports the end of a reply written in $EDITOR.
 type editorDoneMsg struct {
 	session, name, file string
@@ -61,15 +64,25 @@ func (m model) pickable() int {
 	return 0
 }
 
-// actionKey handles r, 1–9, x and K; handled is false for any other key.
+// actionKey handles r, 1–9, x, K and e; handled is false for any other key.
 func (m model) actionKey(key string) (model, tea.Cmd, bool) {
 	s, ok := m.selected()
 	isDigit := len(key) == 1 && key[0] >= '1' && key[0] <= '9'
-	if key != "r" && key != "x" && key != "K" && !isDigit {
+	if key != "r" && key != "x" && key != "K" && key != "e" && !isDigit {
 		return m, nil, false
 	}
 	if !ok {
 		return m, nil, true
+	}
+	if key == "e" {
+		t := textinput.New()
+		t.Prompt = ""
+		t.CharLimit = 60
+		t.SetValue(s.Name)
+		t.Focus()
+		m.ask = &ask{kind: askRename, session: s.ID, summary: s.Name, input: t}
+		m.setStatus("", false)
+		return m, textinput.Blink, true
 	}
 	if s.Window == "" && key != "K" {
 		m.setStatus("not started from orchestra: answer it in its own terminal", true)
@@ -177,6 +190,26 @@ func (m model) updateReply(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+e":
 		m.ask = nil
 		return m, editReply(a.session, a.summary, a.input.Value())
+	}
+	var cmd tea.Cmd
+	a.input, cmd = a.input.Update(k)
+	return m, cmd
+}
+
+// updateRename handles keys while a new name is being typed in the footer.
+func (m model) updateRename(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	a := m.ask
+	switch k.String() {
+	case "esc", "ctrl+c":
+		m.ask = nil
+		return m, nil
+	case "enter":
+		m.ask = nil
+		name := strings.TrimSpace(a.input.Value())
+		if name == "" || name == a.summary {
+			return m, nil
+		}
+		return m, m.request("rename", proto.Msg{Type: proto.TypeRename, ID: a.session, Text: name})
 	}
 	var cmd tea.Cmd
 	a.input, cmd = a.input.Update(k)

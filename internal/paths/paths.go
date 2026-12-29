@@ -39,8 +39,17 @@ func AuditLog() string { return filepath.Join(Home(), "audit.jsonl") }
 // State holds the daemon's sessions across a restart (orchestra upgrade).
 func State() string { return filepath.Join(Home(), "sessions.json") }
 
+// Messages holds messages between sessions that were not read yet.
+func Messages() string { return filepath.Join(Home(), "messages.json") }
+
+// MessageLog records every message between sessions and what became of it.
+func MessageLog() string { return filepath.Join(Home(), "messages.jsonl") }
+
 // Closed lists the sessions the last shutdown closed, for restore.
 func Closed() string { return filepath.Join(Home(), "closed.json") }
+
+// Links is where other tools say which of their work belongs to which session.
+func Links() string { return filepath.Join(Home(), "links") }
 
 // TmuxSocket names orchestra's tmux server (tmux -L): $ORCHESTRA_TMUX, else "orchestra".
 func TmuxSocket() string {

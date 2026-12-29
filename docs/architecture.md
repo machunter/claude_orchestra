@@ -140,6 +140,20 @@ Newline-delimited JSON over the same unix socket.
 ### 10. Notifier
 On entering Blocked or Asking, events are batched in a 10 s window and sent via `osascript -e 'display notification …'`, which needs no extra install. It also refreshes the tmux status line.
 
+### 11. Links from other tools
+A tool that runs work for a session can have it shown on that session's row. It keeps one file per piece of work, `$ORCHESTRA_HOME/links/<tool>-<name>.json`:
+
+```json
+{"session": "<session id>", "label": "eval-order-1", "state": "running", "detail": "step 2", "pid": 1234}
+```
+
+- `session` is `$ORCHESTRA_SESSION`, which orchestra sets in every session it starts and which survives `/clear`. Claude's own `$CLAUDE_CODE_SESSION_ID` is the same id until `/clear`. `session` and `label` are required.
+- `state` is any short word; `running` is the normal one and is not spelled out. With a `pid` that no longer exists, the state shows as `process gone`.
+- Write to a temporary name (starting with `.`), then rename. Delete the file when the work is no longer of interest. The daemon rereads the folder on every tick (2 s).
+- The files are only displayed. They hold at most 4 KB, and the first 200 are read.
+
+For the other direction, `orchestra list --json` (or `{"type":"list"}` and a newline on `orchestra.sock`) gives every session's `id` and `name`.
+
 ## Layout
 
 ```

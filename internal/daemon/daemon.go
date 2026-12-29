@@ -161,6 +161,8 @@ type Server struct {
 	saved    []byte               // what StateFile holds, to skip writes that change nothing
 	messages []proto.Message      // held, queued or delivered but unread; oldest first
 	nextMsg  int
+	mode     msgMode                 // hold or free, paused, and what the limits counted
+	recent   []proto.Message         // the last messages delivered, shortened, for the list
 	waits    map[string]string       // receiver ready for its messages → why they are not in yet (deliver)
 	anyway   map[string]time.Time    // message → start of the question you said to deliver it over
 	sendMu   sync.Mutex              // one round of deliveries at a time
@@ -419,7 +421,7 @@ func (s *Server) handle(conn net.Conn) {
 		s.Shutdown()
 	case proto.TypeSpawn, proto.TypeAttach, proto.TypeAck, proto.TypeRestore, proto.TypeForget, proto.TypeDecide,
 		proto.TypeReply, proto.TypePick, proto.TypeInterrupt, proto.TypeKill, proto.TypeRename,
-		proto.TypeMsgIn, proto.TypeMsgSend, proto.TypeMsgDrop, proto.TypeMsgRead, proto.TypePeers, proto.TypeMsgNew:
+		proto.TypeMsgIn, proto.TypeMsgSend, proto.TypeMsgDrop, proto.TypeMsgRead, proto.TypePeers, proto.TypeMsgNew, proto.TypeMsgMode:
 		defer conn.Close()
 		var res proto.Result
 		err := s.fromList(msg.Type, conn)
@@ -485,7 +487,12 @@ func (s *Server) command(conn net.Conn, msg proto.Msg, res *proto.Result) error 
 	case proto.TypePeers:
 		res.Peers = s.Peers(s.callerSession(conn, msg.OrchestraID))
 	case proto.TypeMsgNew:
-		res.ID, err = s.NewMessage(s.callerSession(conn, msg.OrchestraID), msg.To, msg.Kind, msg.Text)
+		var m proto.Message
+		if m, err = s.newMessage(s.callerSession(conn, msg.OrchestraID), msg.To, msg.Kind, msg.Text); err == nil {
+			res.ID, res.Text = m.ID, s.fate(m)
+		}
+	case proto.TypeMsgMode:
+		err = s.SetMessaging(msg.Text)
 	}
 	return err
 }
@@ -744,7 +751,7 @@ func (s *Server) apply(id string, e state.Event) {
 func (s *Server) Snapshot() proto.Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	snap := proto.Snapshot{Type: "snapshot", At: s.cfg.Now(), Sessions: []proto.SessionView{}, Closed: slices.Clone(s.closed)}
+	snap := proto.Snapshot{Type: "snapshot", At: s.cfg.Now(), Sessions: []proto.SessionView{}, Closed: slices.Clone(s.closed), Messaging: s.messaging()}
 	for _, m := range s.messages {
 		if m.Status != proto.MsgDelivered {
 			if m.Status == proto.MsgQueued {

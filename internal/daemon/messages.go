@@ -69,7 +69,8 @@ func printable(s string) string {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(printable(s)), " ") }
 
-// FileMessage puts a caught message on hold.
+// FileMessage puts a caught message on hold, in Free too: any process can file
+// one and name another session as its sender.
 func (s *Server) FileMessage(in proto.Incoming) (string, error) {
 	name, addr, text := parseCross(in.Prompt)
 	// The address names the sender's process, which is surer than the name it gives.
@@ -131,30 +132,36 @@ func (s *Server) Peers(self string) []proto.Peer {
 	return out
 }
 
-// NewMessage holds a message a session wrote with `orchestra msg send`. from
-// is the session the daemon placed the caller in, never one it named.
+// NewMessage takes a message a session wrote with `orchestra msg send`, and
+// holds it or, in Free, queues it. from is the session the daemon placed the
+// caller in, never one it named.
 func (s *Server) NewMessage(from, to, kind, text string) (string, error) {
+	m, err := s.newMessage(from, to, kind, text)
+	return m.ID, err
+}
+
+func (s *Server) newMessage(from, to, kind, text string) (none proto.Message, _ error) {
 	if from == "" {
-		return "", errors.New("run this inside an orchestra session")
+		return none, errors.New("run this inside an orchestra session")
 	}
 	if kind == "" {
 		kind = "question"
 	}
 	if !slices.Contains(proto.MsgKinds, kind) {
-		return "", fmt.Errorf("--kind must be one of %s", strings.Join(proto.MsgKinds, ", "))
+		return none, fmt.Errorf("--kind must be one of %s", strings.Join(proto.MsgKinds, ", "))
 	}
 	text = printable(text)
 	if text == "" {
-		return "", errors.New("the message is empty")
+		return none, errors.New("the message is empty")
 	}
 	if n := utf8.RuneCountInString(text); n > proto.MaxMsgText {
-		return "", fmt.Errorf("the message has %d characters; the limit is %d. Put the details in a file and point to it", n, proto.MaxMsgText)
+		return none, fmt.Errorf("the message has %d characters; the limit is %d. Put the details in a file and point to it", n, proto.MaxMsgText)
 	}
 	s.mu.Lock()
 	sender, ok := s.sessions[from]
 	if !ok || sender.State == state.Ended {
 		s.mu.Unlock()
-		return "", errors.New("run this inside an orchestra session")
+		return none, errors.New("run this inside an orchestra session")
 	}
 	toID := ""
 	for id, sess := range s.sessions {
@@ -168,11 +175,12 @@ func (s *Server) NewMessage(from, to, kind, text string) (string, error) {
 		if toID == from {
 			what = "that is this session"
 		}
-		return "", errors.New(what + "; `" + s.cfg.Self + " peers` lists the others")
+		return none, errors.New(what + "; `" + s.cfg.Self + " peers` lists the others")
 	}
 	s.nextMsg++
 	m := proto.Message{ID: "m" + strconv.Itoa(s.nextMsg), From: sender.Name, FromID: from, To: toID, ToName: to,
-		Kind: kind, Text: text, At: s.cfg.Now(), Status: proto.MsgHeld}
+		Kind: kind, Text: text, At: s.cfg.Now()}
+	s.admit(&m)
 	s.messages = append(s.messages, m)
 	err := s.saveMessages()
 	if err != nil {
@@ -180,11 +188,16 @@ func (s *Server) NewMessage(from, to, kind, text string) (string, error) {
 	}
 	s.mu.Unlock()
 	if err != nil {
-		return "", err
+		return none, err
 	}
-	s.logMessage("held", m)
+	if m.Status == proto.MsgQueued {
+		s.logMessage("sent freely", m)
+		s.deliver()
+	} else {
+		s.logMessage("held", m)
+	}
 	s.broadcast()
-	return m.ID, nil
+	return m, nil
 }
 
 // SendHeld releases a held message. It goes out now if the receiver is between
@@ -216,11 +229,18 @@ func (s *Server) SendHeld(id string) error {
 		s.broadcast()
 		return nil
 	}
-	s.messages[i].Status = proto.MsgQueued
+	held := s.messages[i]
+	s.messages[i].Status, s.messages[i].HeldWhy = proto.MsgQueued, ""
 	m := s.messages[i]
+	pair := pairKey(m.FromID, m.To)
+	run := s.mode.Runs[pair]
+	delete(s.mode.Runs, pair) // the user stepped in
 	err := s.saveMessages()
 	if err != nil {
-		s.messages[i].Status = proto.MsgHeld
+		s.messages[i] = held
+		if run > 0 {
+			s.mode.Runs[pair] = run
+		}
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -313,6 +333,8 @@ func (s *Server) forced(m proto.Message, sess state.Session) bool {
 func (s *Server) waitsFor(m proto.Message) (why string, canForce bool) {
 	sess, ok := s.sessions[m.To]
 	switch {
+	case s.mode.Paused:
+		return "waiting: messaging is paused", false
 	case !ok || sess.Window == "" || sess.State == state.Ended:
 		return "waiting: " + m.ToName + " is not open", false
 	case len(sess.Pending) > 0:
@@ -341,6 +363,10 @@ func (s *Server) deliver() {
 		over      map[string]bool // only these messages, over the question it asks; nil: all
 	}
 	s.mu.Lock()
+	if s.mode.Paused {
+		s.mu.Unlock()
+		return
+	}
 	ready := map[string]target{} // by receiver
 	queued := map[string]bool{}
 	for _, m := range s.messages {
@@ -425,12 +451,19 @@ func (s *Server) announce(id string, over map[string]bool) error {
 	if len(sent) == 0 {
 		return nil
 	}
+	s.mu.Lock()
+	before := s.recent
+	s.remember(sent) // now: once told, the receiver may read them away
+	s.mu.Unlock()
 	line := "[orchestra] " + s.newsLine(sent)
 	if over != nil {
 		line += ", not the user's answer to your question"
 	}
 	if err := s.Reply(id, line+". Read with: "+s.cfg.Self+" msg read"); err != nil {
 		mark(proto.MsgDelivered, proto.MsgQueued, sent) // a dialog came up: try again later
+		s.mu.Lock()
+		s.recent = before // sendMu is held, so nothing else was added
+		s.mu.Unlock()
 		return err
 	}
 	s.broadcast()
@@ -525,7 +558,7 @@ func (s *Server) ReadMessages(id string) (string, error) {
 		case m.FromAddr != "":
 			fmt.Fprintf(&b, "\nIf it needs an answer, use the SendMessage tool with to: \"%s\". The user sees the answer before it is sent.\n", m.FromAddr)
 		case m.FromID != "" && m.Kind != "reply":
-			fmt.Fprintf(&b, "\nIf it needs an answer: %s msg send --to %s --kind reply \"…\". The user sees the answer before it is sent.\n", s.cfg.Self, m.From)
+			fmt.Fprintf(&b, "\nIf it needs an answer: %s msg send --to %s --kind reply \"…\". The user can see the answer.\n", s.cfg.Self, m.From)
 		}
 		b.WriteString("\n")
 	}
@@ -537,7 +570,7 @@ func (s *Server) saveMessages() error {
 	if s.cfg.MessageFile == "" {
 		return nil
 	}
-	b, err := json.MarshalIndent(savedMessages{s.nextMsg, s.messages}, "", "  ")
+	b, err := json.MarshalIndent(savedMessages{s.nextMsg, s.messages, s.mode}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -551,6 +584,7 @@ func (s *Server) saveMessages() error {
 type savedMessages struct {
 	Last     int             `json:"last"` // highest id used
 	Messages []proto.Message `json:"messages"`
+	Mode     msgMode         `json:"mode"`
 }
 
 func (s *Server) loadMessages() {
@@ -568,7 +602,7 @@ func (s *Server) loadMessages() {
 		return
 	}
 	s.mu.Lock()
-	s.nextMsg, s.messages = v.Last, v.Messages
+	s.nextMsg, s.messages, s.mode = v.Last, v.Messages, v.Mode
 	s.mu.Unlock()
 }
 

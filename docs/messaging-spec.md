@@ -2,7 +2,7 @@
 
 Let Claude sessions in orchestra ask each other things directly, with you watching and able to step in. See "Built so far" for what exists. Extends `ux-spec.md`; decision numbers continue from there.
 
-## Built so far (Hold only)
+## Built so far (Hold and Free)
 
 - Every session is told at start (and on resume and compact) that it can run `orchestra peers` and `orchestra msg send --to <name> --kind … "…"` (F27). It answers a message with `msg send --kind reply`. These two commands and `msg read` need no permission prompt.
 - A message sent with `msg send`, or with Claude Code's `SendMessage` (stopped at the receiver), is held in the list: `✉ sender → receiver "…"`. It counts as needing you, with a notification and a `✉ 1` badge.
@@ -13,12 +13,19 @@ Let Claude sessions in orchestra ask each other things directly, with you watchi
 - Only window 0, the list, can send or drop a message, or answer, reply to, interrupt, rename or kill a session (F26). `msg read` gives a session the messages for the window it runs in, whatever id it claims.
 - With the daemon down, messages are still blocked. They wait in `inbox.jsonl` for the next start. Unread ones survive a restart (`messages.json`), and `messages.jsonl` logs every step.
 
+- `M` opens the messaging screen: `h` hold, `f` free, `P` pause or resume, and the last 10 messages delivered (kept in memory only). `P` also works in the list. The header always shows `✉ hold`, `✉ free` or `✉ paused`. Mode, pause and limit counts are saved in `messages.json`; a new install starts in Hold.
+- **Free** sends new messages between orchestra sessions by itself, at the same moments a message you sent would go in. It never releases what was already held. Switching to Hold takes back free messages not delivered yet.
+- **Pause** holds back everything, including messages you send and drop notes. Resuming lets queued ones go.
+- **Limits in Free**, until threads exist: 6 messages between the same two sessions, both directions together, and 10 messages other than replies per hour from one session. Past either, a message is held and its row says why. Sending a held one yourself, or choosing Free again, resets the count between sessions; the hourly one only passes with time.
+- Messages caught from Claude Code's `SendMessage` are held in Free too: any process can file one and name another session as its sender.
+- Free was built before the wider M1 test that "Safety" asks for. Until that is done, what stops a misleading message is the label, the guidance and Claude Code's own permissions.
+
 Not built yet:
 - A sender that used `SendMessage` sees "sent" while its message is held.
 - `peers` shows each session's goal, its first prompt, which can hold the very thing another session wants to ask about.
-- Editing, Timed, Free, pause, limits, per-session modes, `msg withdraw`, threads (`reply_to`).
-- Hook events and caught messages still say which session they're for with `ORCHESTRA_SESSION`. A session could file a message as if another had caught it, or fake another's state. A message filed that way still waits for you.
-- `orchestra list --json` shows any caller the held messages' text.
+- Editing, Timed, per-session modes, a `✉` on session rows in Free, `msg withdraw`, threads (`reply_to`).
+- Hook events and caught messages still say which session they're for with `ORCHESTRA_SESSION`. A session could file a message as if another had caught it, or fake another's state. A message filed that way still waits for you, in Free too.
+- `orchestra list --json` shows any caller the held messages' text, and the start of the last ones delivered.
 - Delivering to a Done session replaces its 🟡 result before you've seen it.
 
 ## Why
@@ -111,7 +118,7 @@ The existing reply checks also apply (no typing while any dialog is on screen). 
 - **Sessions can't control the controls.** Sending, editing or dropping a held message, changing a mode, resuming, and answering, replying to or killing a session are accepted only from window 0, the list. The daemon asks the kernel which process called (`LOCAL_PEERPID`) and walks up its parents to a tmux pane (F26). The environment isn't trusted. A caller it can't place counts as a session, so a process that detaches gains nothing. Session commands (`msg send`, `msg read`, `peers`) are answered for the window the caller is in, not the session id it claims.
 - **Limits (D14):** 6 messages in a thread without you stepping in, and 10 new threads an hour per session. Past either, messages are held with no clock, even in Timed and Free. Sending one yourself resets that thread's count.
 - **What this isn't:** a sandbox. Sessions run as your user and could still reach each other through files or tmux. The aim is that the normal path is visible and controlled.
-- **Claude Code's own session messaging is caught at the receiver.** Without this it bypasses Hold completely (F22). Orchestra's `UserPromptSubmit` hook blocks any `<cross-session-message>` (F23) and files it as an orchestra message, so it follows the current mode instead of getting lost. The hook must block even if the daemon is down; this is the one exception to the shim's rule of letting things through. Messages between a session and its own subagents are untouched.
+- **Claude Code's own session messaging is caught at the receiver.** Without this it bypasses Hold completely (F22). Orchestra's `UserPromptSubmit` hook blocks any `<cross-session-message>` (F23) and files it as an orchestra message, so it waits for you instead of getting lost (in Free too, since its sender can be faked). The hook must block even if the daemon is down; this is the one exception to the shim's rule of letting things through. Messages between a session and its own subagents are untouched.
 - **Not covered:** an orchestra session messaging a Claude session *outside* orchestra, which has no orchestra hooks.
 
 ## In the list
@@ -183,7 +190,7 @@ All done, and the design holds: M1 and M2 on 2026-12-19 (F22–F25 in `spike-res
 1. ~~Spikes M3 and M5.~~ Done.
 2. ~~Catch Claude Code's own session messages. Useful by itself, since they already work today.~~ Done and verified live on 2.1.353.
 3. ~~Accept the list's commands only from window 0 (F26).~~ Done. Then messages in the daemon, Hold only: ~~telling the sender when you drop its message~~ (done), `peers`, `msg` commands, held rows, send/edit/drop, the log, limits, pause. Use it for a week.
-4. The wider M1 test, then Timed and Free, the mode screen, per-session overrides.
+4. ~~Free, the mode screen, limits, pause~~ (done, ahead of the wider M1 test). The wider M1 test, then Timed and per-session overrides.
 5. Decide from the log what comes next: broadcast, shared-slot tracking ("who is blocked on whom"), or a coordinator session.
 
 ## Done when

@@ -40,6 +40,7 @@ func TestOnlyTheListCanReleaseOrDecide(t *testing.T) {
 		for _, m := range []proto.Msg{
 			{Type: proto.TypeMsgSend, ID: id},
 			{Type: proto.TypeMsgDrop, ID: id},
+			{Type: proto.TypeMsgMode, Text: proto.ModeFree},
 			{Type: proto.TypeDecide, ID: api, Decide: &proto.Decision{Session: api}},
 			{Type: proto.TypeReply, ID: api, Text: "yes"},
 			{Type: proto.TypeKill, ID: api},

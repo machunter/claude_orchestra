@@ -35,7 +35,7 @@ const usage = `orchestra — one place to manage many Claude Code sessions
   orchestra restore [--forget]                reopen the sessions a shutdown or crash closed
   orchestra upgrade                           switch to this binary; sessions keep running
   orchestra peers                             (inside a session) the other sessions
-  orchestra msg send --to <name> "<text>"     (inside a session) ask another session; the user sees it first
+  orchestra msg send --to <name> "<text>"     (inside a session) ask another session; the user can see it
   orchestra msg read                          (inside a session) read messages from other sessions
   orchestra hook <Event>                      hook shim (Claude Code runs this)
   orchestra list [--watch]                    show sessions, most urgent first
@@ -301,7 +301,10 @@ func runMsg(args []string) int {
 	if !ok {
 		return 1
 	}
-	fmt.Printf("%s held: the user sees it first, and may send, edit or drop it. Don't wait or poll for an answer: carry on, or end your turn and say what you asked.\n", res.ID)
+	if res.Text == "" { // a daemon from before Free
+		res.Text = "held: the user sees it first, and may send or drop it."
+	}
+	fmt.Printf("%s %s Don't wait or poll for an answer: carry on, or end your turn and say what you asked.\n", res.ID, res.Text)
 	return 0
 }
 

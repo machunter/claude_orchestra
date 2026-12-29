@@ -69,6 +69,7 @@ After pulling a new version: `go build -o orchestra ./cmd/orchestra && ./orchest
 | `x` / `K` | Interrupt / kill |
 | `m` | Mark seen |
 | `e` | Rename the session |
+| `M` / `P` | Messages between sessions: hold or free / pause them |
 | `n` | New session; `ctrl-o` in the Folder field browses the filesystem |
 | `q` | Leave the list; everything keeps running |
 | `Q` | Shut down orchestra and close every session |
@@ -94,7 +95,7 @@ A tool that runs work for a session can show it on the session's row, by keeping
 
 On the [`session-messaging`](https://github.com/machunter/claude_orchestra/tree/session-messaging) branch:
 
-- Sessions ask each other questions (`orchestra peers`, `orchestra msg send`). Every message is held until you send or drop it.
+- Sessions ask each other questions (`orchestra peers`, `orchestra msg send`). By default every message is held until you send or drop it. `M` opens the messaging screen, where you can switch to free mode: messages then go out by themselves, within limits. `P` pauses all messaging.
 - Only the list can approve, send or reply: a session can't do it for itself, even through orchestra's socket.
 - If tmux dies, orchestra offers to restore the sessions it lost.
 

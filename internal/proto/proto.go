@@ -30,7 +30,8 @@ const (
 	TypeKill      = "kill"      // close session ID's window, or drop an ended session; replies Result
 	TypeRename    = "rename"    // call session ID Text; replies Result with the name it got as Text
 	TypePeers     = "peers"     // the other open sessions, as Result.Peers
-	TypeMsgNew    = "msg-new"   // the calling session writes Text to session To (a name); replies Result with the id
+	TypeMsgNew    = "msg-new"   // the calling session writes Text to session To (a name); replies Result with the id, and what became of it as Text
+	TypeMsgMode   = "msg-mode"  // set the message controls to Text, a Mode constant; replies Result
 )
 
 // Msg is the first line every connection sends.
@@ -65,9 +66,24 @@ const CrossSessionTag = "<cross-session-message"
 // Message statuses.
 const (
 	MsgHeld      = "held"      // waiting for you
-	MsgQueued    = "queued"    // you sent it; waiting for the receiver to be between turns
+	MsgQueued    = "queued"    // sent, by you or by Free; waiting for the receiver to be between turns
 	MsgDelivered = "delivered" // the receiver was told to read it
 )
+
+// Settings of the message controls (TypeMsgMode).
+const (
+	ModeHold   = "hold"   // every new message waits for the user
+	ModeFree   = "free"   // new messages go out by themselves, within limits
+	ModePause  = "pause"  // nothing goes in, in either mode
+	ModeResume = "resume" // end a pause
+)
+
+// Messaging is the message controls, and what was delivered lately.
+type Messaging struct {
+	Mode   string    `json:"mode"` // ModeHold or ModeFree
+	Paused bool      `json:"paused,omitempty"`
+	Recent []Message `json:"recent,omitempty"` // oldest first, text shortened; lost on a restart
+}
 
 // MsgKinds are what a message can be. They help you scan; the rules are the same.
 var MsgKinds = []string{"question", "blocker", "handoff", "reply"}
@@ -100,6 +116,8 @@ type Message struct {
 	Text     string    `json:"text"`
 	At       time.Time `json:"at"`
 	Status   string    `json:"status"`
+	Free     bool      `json:"free,omitempty"`     // sent by Free mode, not by the user
+	HeldWhy  string    `json:"held_why,omitempty"` // the limit that held it in Free
 
 	// Set in snapshots, for queued messages.
 	Wait     string `json:"wait,omitempty"`      // what it waits for, e.g. "waiting for you to answer api"
@@ -156,7 +174,7 @@ type Result struct {
 	ID    string `json:"id,omitempty"`
 	Count int    `json:"count,omitempty"` // restore: sessions resumed
 	Error string `json:"error,omitempty"`
-	Text  string `json:"text,omitempty"` // msg-read, rename
+	Text  string `json:"text,omitempty"` // msg-read, msg-new, rename
 	Peers []Peer `json:"peers,omitempty"`
 }
 
@@ -267,11 +285,12 @@ type TaskView struct {
 
 // Snapshot is the daemon's full state, sent to list/subscribe clients.
 type Snapshot struct {
-	Type     string        `json:"type"` // "snapshot"
-	At       time.Time     `json:"at"`
-	Sessions []SessionView `json:"sessions"`
-	Closed   []Closed      `json:"closed,omitempty"`   // closed by the last shutdown, not yet restored
-	Messages []Message     `json:"messages,omitempty"` // held or queued, oldest first
+	Type      string        `json:"type"` // "snapshot"
+	At        time.Time     `json:"at"`
+	Sessions  []SessionView `json:"sessions"`
+	Closed    []Closed      `json:"closed,omitempty"`   // closed by the last shutdown, not yet restored
+	Messages  []Message     `json:"messages,omitempty"` // held or queued, oldest first
+	Messaging Messaging     `json:"messaging"`
 }
 
 // IsQuestion reports whether the item asks the user to pick an option

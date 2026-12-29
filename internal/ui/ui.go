@@ -131,6 +131,7 @@ type model struct {
 	ask       *ask     // deny reason or override confirmation
 	// pendingLabel is the status shown once the in-flight decision succeeds.
 	pendingLabel string
+	messaging    bool // showing the messaging screen (M)
 }
 
 // confirm is the shutdown question. With busy sessions a stray y must not
@@ -215,6 +216,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.ask != nil {
 			return m.updateAsk(msg)
 		}
+		if m.messaging {
+			return m.updateMessaging(msg)
+		}
 		return m.handleKey(msg)
 	}
 	return m, nil
@@ -256,7 +260,7 @@ func (m model) handleResult(r resultMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "decide":
 		return m.afterDecide(r.id), nil
-	case "reply", "pick", "interrupt", "kill", "send", "drop":
+	case "reply", "pick", "interrupt", "kill", "send", "drop", "messaging":
 		m.setStatus(m.pendingLabel, false)
 		m.pendingLabel = ""
 	case "rename":
@@ -384,6 +388,11 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.request("attach", proto.Msg{Type: proto.TypeAttach, ID: s.ID})
+	case "M":
+		m.messaging = true
+		m.setStatus("", false)
+	case "P":
+		return m.togglePause()
 	case "m":
 		if s, ok := m.selected(); ok {
 			return m, m.request("ack", proto.Msg{Type: proto.TypeAck, ID: s.ID})
@@ -588,7 +597,7 @@ func (m model) View() string {
 			need++
 		}
 	}
-	right := fmt.Sprintf("%d sessions · %d need you", len(m.sessions()), need)
+	right := messagingLabel(m.snap.Messaging) + fmt.Sprintf(" · %d sessions · %d need you", len(m.sessions()), need)
 	if !m.connected {
 		right = stErr.Render("daemon not running — retrying")
 	}
@@ -599,10 +608,15 @@ func (m model) View() string {
 		b.WriteString(m.formView(w))
 		return b.String()
 	}
+	if m.messaging {
+		b.WriteString(m.messagingView(w))
+		return b.String()
+	}
 
 	detail := m.detailView(w)
 	detailH := strings.Count(detail, "\n")
-	listH := max(m.h-2-detailH-3, 3)
+	footer := m.footer(w)
+	listH := max(m.h-2-detailH-3-strings.Count(footer, "\n"), 3) // a second footer line must not push the header off
 	if banner := m.closedBanner(w); banner != "" {
 		b.WriteString(banner + "\n")
 		listH = max(listH-1, 3)
@@ -633,7 +647,7 @@ func (m model) View() string {
 	b.WriteString(stDim.Render(strings.Repeat("─", w)) + "\n")
 	b.WriteString(detail)
 	b.WriteString(stDim.Render(strings.Repeat("─", w)) + "\n")
-	b.WriteString(m.footer(w))
+	b.WriteString(footer)
 	return b.String()
 }
 

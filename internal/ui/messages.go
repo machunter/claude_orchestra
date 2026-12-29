@@ -92,7 +92,7 @@ func (m model) messageKey(key string) (model, tea.Cmd, bool) {
 }
 
 func messageHints(msg proto.Message) []string {
-	keys := []string{"a send", "d drop", "⏎ open receiver", "tab next", "j/k move"}
+	keys := []string{"a send", "d drop", "⏎ open receiver", "M mode", "tab next", "j/k move"}
 	if msg.Status == proto.MsgQueued {
 		keys = keys[1:]
 		if msg.CanForce {
@@ -113,6 +113,9 @@ func waitText(msg proto.Message) string {
 func messageStatus(msg proto.Message) string {
 	if msg.Status == proto.MsgQueued {
 		return "sent, " + waitText(msg)
+	}
+	if msg.HeldWhy != "" {
+		return "held: " + msg.HeldWhy
 	}
 	return "held for you"
 }

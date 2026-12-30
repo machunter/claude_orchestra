@@ -21,7 +21,7 @@ type Kind int
 const (
 	Interrupted       Kind = iota // "[Request interrupted by user…]"
 	BackgroundStarted             // a background shell or agent was launched
-	BackgroundDone                // a background task reported in (completed, failed or killed)
+	BackgroundDone                // a background task reported in (completed, failed or killed), or Claude stopped it
 )
 
 // Event is something noticed in the transcript.
@@ -35,6 +35,10 @@ type Event struct {
 }
 
 const interruptPrefix = "[Request interrupted by user"
+
+// stoppedPrefix starts the result of Claude's TaskStop tool. A task it stops
+// sends no task notification, so this result is the only word of its end.
+const stoppedPrefix = "Successfully stopped task"
 
 // Follow calls fn for each event in path until ctx is cancelled. What the
 // file already holds is replayed for background tasks only, so work launched
@@ -158,9 +162,14 @@ func Parse(line []byte) (Event, bool) {
 			Status           string `json:"status"`
 			AgentID          string `json:"agentId"`
 			Description      string `json:"description"`
+			StoppedID        string `json:"task_id"`
+			StoppedType      string `json:"task_type"`
+			Message          string `json:"message"`
 		}
 		if json.Unmarshal(rec.Result, &r) == nil {
 			switch {
+			case r.StoppedID != "" && r.StoppedType != "" && strings.HasPrefix(r.Message, stoppedPrefix):
+				return Event{Kind: BackgroundDone, Task: r.StoppedID, At: rec.Timestamp}, true
 			case r.BackgroundTaskID != "":
 				return Event{Kind: BackgroundStarted, Task: r.BackgroundTaskID, What: "shell", Call: call, At: rec.Timestamp}, true
 			case r.AgentID != "" && (r.IsAsync || r.Status == "async_launched"):

@@ -4,6 +4,7 @@ package state
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -143,6 +144,7 @@ type Event struct {
 	RequestID        string   // for PermissionClosed / PermissionReleased
 	Source           string   // SessionStart: startup, resume, clear or compact
 	Task             *Task    // BackgroundStarted / BackgroundDone (ID only)
+	Running          []string // Stop: ids of the tasks Claude says still run; nil if it didn't say
 }
 
 // Config holds tunables.
@@ -253,6 +255,9 @@ func Apply(s Session, e Event, cfg Config) Session {
 		s.Pending = nil
 		s.LastMessage = e.Text
 		s.Activity = ""
+		if e.Running != nil {
+			s.Background = keepTasks(s.Background, e.Running)
+		}
 		if LooksLikeQuestion(e.Text) {
 			s.AskingHeuristic = true
 			s = setState(s, Asking, e.At)
@@ -335,6 +340,18 @@ func dropTask(ts []Task, id string) []Task {
 	out := ts[:0]
 	for _, t := range ts {
 		if t.ID != id {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// keepTasks drops the tasks Claude no longer lists. It never adds one: Claude
+// also lists monitors it starts by itself, which are not work to wait for.
+func keepTasks(ts []Task, running []string) []Task {
+	out := ts[:0]
+	for _, t := range ts {
+		if slices.Contains(running, t.ID) {
 			out = append(out, t)
 		}
 	}

@@ -63,9 +63,10 @@ const (
 	agentWaits  = `{"type":"user","message":{"content":"<task-notification>\n<task-id>a751a334e</task-id>\n<tool-use-id>toolu_9</tool-use-id>\n<status>completed</status>\n<summary>Agent \"Adversary\" is waiting on its own background task</summary>\n</task-notification>"}}`
 	agentDone   = `{"type":"user","message":{"content":[{"type":"text","text":"<task-notification>\n<task-id>a751a334e</task-id>\n<tool-use-id>toolu_9</tool-use-id>\n<status>killed</status>\n<summary>Agent \"Adversary\" finished</summary>\n</task-notification>"}]}}`
 	// Finished while Claude was mid-turn: queued, recorded only as an attachment.
-	shellQueued = `{"type":"attachment","timestamp":"2026-12-20T20:01:19.405Z","attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>box9nd4fa</task-id>\n<tool-use-id>toolu_01</tool-use-id>\n<status>completed</status>\n<summary>Background command \"Run spike\" completed (exit code 0)</summary>\n</task-notification>","commandMode":"task-notification"}}`
-	userQueued  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"yes, go on"}}`
-	plainResult = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_3","content":"ok"}]},"toolUseResult":{"stdout":"ok","stderr":""}}`
+	shellQueued  = `{"type":"attachment","timestamp":"2026-12-20T20:01:19.405Z","attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>box9nd4fa</task-id>\n<tool-use-id>toolu_01</tool-use-id>\n<status>completed</status>\n<summary>Background command \"Run spike\" completed (exit code 0)</summary>\n</task-notification>","commandMode":"task-notification"}}`
+	userQueued   = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"yes, go on"}}`
+	shellStopped = `{"type":"user","timestamp":"2026-12-29T05:13:19.692Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_4","content":"{}"}]},"toolUseResult":{"message":"Successfully stopped task: b1lxs3x9a (sleep 45)","task_id":"b1lxs3x9a","task_type":"local_bash","command":"sleep 45"}}`
+	plainResult  = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_3","content":"ok"}]},"toolUseResult":{"stdout":"ok","stderr":""}}`
 )
 
 func TestParseBackground(t *testing.T) {
@@ -85,6 +86,9 @@ func TestParseBackground(t *testing.T) {
 	}
 	if ev, ok := Parse([]byte(shellQueued)); !ok || ev.Kind != BackgroundDone || ev.Task != "box9nd4fa" || ev.At.IsZero() {
 		t.Fatalf("queued done: %+v %v", ev, ok)
+	}
+	if ev, ok := Parse([]byte(shellStopped)); !ok || ev.Kind != BackgroundDone || ev.Task != "b1lxs3x9a" || ev.At.IsZero() {
+		t.Fatalf("stopped by Claude: %+v %v", ev, ok)
 	}
 	if _, ok := Parse([]byte(userQueued)); ok {
 		t.Fatal("a prompt the user queued is not background work")

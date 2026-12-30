@@ -72,8 +72,8 @@ Per session, driven by events and timers:
 | Notification `permission_prompt` | (no change) | confirms the native prompt is visible |
 | Notification `idle_prompt` | (hint only) | unreliable, fired before Stop once (F7) |
 | transcript: background shell (`backgroundTaskId`) or agent (`async_launched`) result | (adds a task) | Done/Idle → Background |
-| Stop with background tasks running | Background | unless it ends in a question (Asking) |
-| transcript `<task-notification>` for the task id | (drops it) | last one → Done; Claude then starts a turn itself (F6) |
+| Stop with background tasks running | Background | unless it ends in a question (Asking). Tasks missing from the hook's `background_tasks` are dropped first |
+| transcript `<task-notification>` for the task id, or a `TaskStop` result naming it | (drops it) | last one → Done; Claude then starts a turn itself (F6) |
 | SessionStart `startup`/`resume` | (drops all tasks) | a new Claude process; `compact` keeps them. Tasks with no news for 24 h are dropped |
 | SessionEnd / tmux window gone | Ended | |
 | timer: no events for N min while Working, error-streak ≥ 5, ctx ≥ 90% | Stalled | |

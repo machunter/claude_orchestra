@@ -14,6 +14,7 @@ import (
 
 	"orchestra/internal/hook"
 	"orchestra/internal/proto"
+	"orchestra/internal/state"
 )
 
 // sockDir returns a directory short enough for a unix socket path (macOS: 104 bytes).
@@ -328,4 +329,16 @@ func TestStaleSocketReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	ln2.Close()
+}
+
+func TestStopHookListsWhatStillRuns(t *testing.T) {
+	srv, sock := start(t, Config{})
+	send(t, sock, "UserPromptSubmit", map[string]any{"prompt": "go"})
+	srv.apply("sess-1", state.Event{Kind: state.BackgroundStarted, At: time.Now(), Task: &state.Task{ID: "b1", What: "shell", Since: time.Now()}})
+	send(t, sock, "Stop", map[string]any{"last_assistant_message": "Waiting.", "background_tasks": []map[string]any{{"id": "b1", "type": "shell"}}})
+	waitFor(t, srv, func(v proto.SessionView) bool { return v.State == "background" })
+	send(t, sock, "Stop", map[string]any{"last_assistant_message": "ok"}) // an older Claude doesn't say
+	waitFor(t, srv, func(v proto.SessionView) bool { return v.State == "background" })
+	send(t, sock, "Stop", map[string]any{"last_assistant_message": "All done.", "background_tasks": []any{}})
+	waitFor(t, srv, func(v proto.SessionView) bool { return v.State == "done" && len(v.Background) == 0 })
 }

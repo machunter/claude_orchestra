@@ -566,6 +566,12 @@ func (s *Server) handleHook(conn net.Conn, r *bufio.Reader, msg proto.Msg) {
 			e.Text = p.Prompt
 		case state.Stop:
 			e.Text = p.LastAssistantMessage
+			if p.BackgroundTasks != nil {
+				e.Running = make([]string, 0, len(p.BackgroundTasks))
+				for _, t := range p.BackgroundTasks {
+					e.Running = append(e.Running, t.ID)
+				}
+			}
 		case state.PreTool, state.PostTool:
 			e.Summary = state.Summarize(p.ToolName, p.ToolInput)
 			e.Key = state.InputKey(p.ToolName, p.ToolInput)

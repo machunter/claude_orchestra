@@ -96,6 +96,8 @@ Consequences:
 
 **F21b. Background work is in the transcript, not the hooks.** A background shell's tool result carries `toolUseResult.backgroundTaskId`; a background agent's carries `isAsync`, `status: "async_launched"`, `agentId` and its description. Each reports later as a user record `<task-notification>` with `<task-id>` (the shell's task id or the agent's id) and a status (completed, failed, killed). An agent's notification has a different `<tool-use-id>` from its launch, so the task id is the key. An agent can first report "is waiting on its own background task", which is not the end. The daemon replays these from the whole transcript when it starts following one, so work launched before a restart still shows. Found when llmll-development showed ⚪ idle while its adversary agent ran for hours.
 
+**F21c. A task Claude stops sends no notification.** After `TaskStop`, the only record is that call's result (`toolUseResult.message` "Successfully stopped task: …", with `task_id` and `task_type`). Missing it left three idle sessions shown as 🔵 for up to 24 hours. As of 2.1.358 the `Stop` hook also carries `background_tasks`, `[]` when nothing runs, with the same ids as the transcript. orchestra uses it only to drop tasks: it also lists monitors Claude starts by itself (live updates for a published artifact), and those can run for as long as the session does.
+
 ## Session messaging, spikes M1 and M2 (2026-12-19, Claude Code 2.1.353)
 
 For `messaging-spec.md`. Run in throwaway folders on a separate tmux server.

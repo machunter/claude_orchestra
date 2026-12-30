@@ -198,3 +198,27 @@ func TestBackgroundTaskFoundLaterOrForgotten(t *testing.T) {
 		t.Fatal("background work survived a new Claude process")
 	}
 }
+
+func TestStopDropsTasksClaudeNoLongerLists(t *testing.T) {
+	at := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	two := Session{ID: "x", State: Working, Since: at, Background: []Task{{ID: "b1", Since: at}, {ID: "b2", Since: at}}}
+	for _, c := range []struct {
+		name    string
+		running []string
+		state   State
+		left    int
+	}{
+		{"not said", nil, Background, 2},
+		{"nothing runs", []string{}, Done, 0},
+		{"one runs, plus a monitor we don't track", []string{"b2", "mon"}, Background, 1},
+		{"only a monitor", []string{"mon"}, Done, 0},
+	} {
+		s := Apply(two, Event{Kind: Stop, At: at, Text: "ok", Running: c.running}, DefaultConfig)
+		if s.State != c.state || len(s.Background) != c.left {
+			t.Errorf("%s: %v with %d tasks, want %v with %d", c.name, s.State, len(s.Background), c.state, c.left)
+		}
+	}
+	if len(two.Background) != 2 || two.Background[0].ID != "b1" {
+		t.Error("Apply changed the caller's tasks")
+	}
+}

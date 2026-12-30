@@ -206,9 +206,12 @@ type HookPayload struct {
 	NotificationType      string          `json:"notification_type"`
 	Message               string          `json:"message"`
 	LastAssistantMessage  string          `json:"last_assistant_message"`
-	Source                string          `json:"source"`
-	Reason                string          `json:"reason"`
-	ContextWindow         struct {
+	BackgroundTasks       []struct {
+		ID string `json:"id"`
+	} `json:"background_tasks"` // Stop: what still runs; empty, not absent, when nothing does
+	Source        string `json:"source"`
+	Reason        string `json:"reason"`
+	ContextWindow struct {
 		Size int `json:"context_window_size"`
 	} `json:"context_window"`
 }
